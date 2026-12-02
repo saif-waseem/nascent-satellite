@@ -3,8 +3,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_models/shared_models.dart';
 
 class FirestoreService {
-  final stockSync = OrderStockSync(() async => FirebaseAuth.instance.currentUser?.getIdToken());
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final OrderStockSync stockSync;
+  final FirebaseFirestore _db;
+  FirestoreService({FirebaseFirestore? firestore, OrderStockSync? stockSync})
+    : _db = firestore ?? FirebaseFirestore.instance,
+      stockSync = stockSync ?? OrderStockSync(() async => FirebaseAuth.instance.currentUser?.getIdToken());
 
   // --- Users ---
   Future<void> saveUser(UserModel user) async {
@@ -57,14 +60,20 @@ class FirestoreService {
   }
 
   // --- Orders ---
-  Future<void> placeOrder(OrderModel order, {String? couponId}) async {
+  Future<({OrderModel order, bool applied})> placeOrder(OrderModel order, {required String attempt, required bool editing, String? couponId}) async {
     try {
       print('FirestoreService: Placing order ${order.id} for tenant ${order.tenantId}');
       final orderRef = _db.collection('orders').doc(order.id);
-      await _db.runTransaction((transaction) async {
+      final result = await _db.runTransaction((transaction) async {
         final old = (await transaction.get(orderRef)).data();
-        if (old != null && (old['tenantId'] != order.tenantId || old['userId'] != order.userId || old['status'] != 'active')) {
-          throw StateError('تعذر تعديل هذا الطلب');
+        if (old != null) {
+          if (old['tenantId'] != order.tenantId || old['userId'] != order.userId) throw StateError('تعذر الوصول إلى الطلب');
+          if (!editing || old['checkoutAttempt'] == attempt) {
+            return (order: OrderModel.fromJson({...old, 'id': order.id}), applied: false);
+          }
+          if (old['status'] != 'active') throw StateError('تعذر تعديل هذا الطلب');
+        } else if (editing) {
+          throw StateError('تعذر العثور على الطلب المراد تعديله');
         }
         final changes = <String, Map<(String,String),int>>{};
         void count(Iterable<dynamic> items, int sign) {
@@ -138,11 +147,13 @@ class FirestoreService {
           transaction.update(_db.collection('coupons').doc(couponId),{'usageCount':FieldValue.increment(1)});
         }
         final enabled = old == null || old['stockSyncEnabled'] == true;
-        transaction.set(orderRef,{...order.toJson(),if(enabled) 'stockSyncEnabled':true,if(enabled) 'stockSyncPending':true},SetOptions(merge:true));
+        final saved = {...order.toJson(), if(old != null) ...{'tracking':old['tracking'] ?? order.tracking,'date':old['date'] ?? order.date.toIso8601String()}};
+        transaction.set(orderRef,{...saved,'checkoutAttempt':attempt,if(enabled) 'stockSyncEnabled':true,if(enabled) 'stockSyncPending':true},SetOptions(merge:true));
+        return (order: OrderModel.fromJson(saved), applied: true);
       });
       stockSync.enqueue(order.id);
 
-      print('FirestoreService: Order ${order.id} placed successfully with stock check');
+      return result;
     } catch (e, stackTrace) {
       print('FirestoreService: Error placing order: $e');
       print('FirestoreService: Stack trace: $stackTrace');

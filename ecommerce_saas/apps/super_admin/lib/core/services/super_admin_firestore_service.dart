@@ -1,9 +1,19 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_models/shared_models.dart';
 
 class SuperAdminFirestoreService {
   final FirebaseFirestore _db;
   SuperAdminFirestoreService([FirebaseFirestore? firestore]) : _db = firestore ?? FirebaseFirestore.instance;
+
+  Future<void> _requireConnection(Future<void> Function() action) async {
+    try {
+      await action();
+    } on FirebaseException catch (error) {
+      if (error.code != 'unavailable' && error.code != 'network-request-failed') rethrow;
+      throw StateError('تحتاج هذه العملية إلى اتصال بخادم الاشتراكات. أعد المحاولة بعد عودة الإنترنت.');
+    }
+  }
 
   // --- Tenants Management ---
   Stream<List<TenantModel>> getTenants() {
@@ -25,24 +35,17 @@ class SuperAdminFirestoreService {
     });
   }
 
-  Future<void> addTenant(TenantModel tenant) async {
+  Future<void> addTenant(TenantModel tenant) => _requireConnection(() async {
     final docRef = _db.collection('tenants').doc(tenant.id);
-    final doc = await docRef.get();
-    
-    if (doc.exists) {
-      // If it exists, only update name, adminIds etc. Preserve isActive and expiryDate.
-      await docRef.update({
-        'name': tenant.name,
-        'adminIds': tenant.adminIds,
-        // specifically NOT updating isActive if it exists
-      });
-      print('DEBUG SUPER_ADMIN: Updated existing tenant ${tenant.id}, preserving activation status.');
-    } else {
-      // Truly new tenant
-      await docRef.set(tenant.toJson());
-      print('DEBUG SUPER_ADMIN: Created new tenant ${tenant.id}.');
-    }
-  }
+    await _db.runTransaction((tx) async {
+      final doc=await tx.get(docRef);
+      if(doc.exists) {
+        tx.update(docRef,{'name':tenant.name,'adminIds':tenant.adminIds});
+      } else {
+        tx.set(docRef,tenant.toJson());
+      }
+    });
+  });
 
   Future<void> updateTenant(TenantModel tenant) async {
     await _db.collection('tenants').doc(tenant.id).set(tenant.toJson(), SetOptions(merge: true));
@@ -56,7 +59,7 @@ class SuperAdminFirestoreService {
     await _db.collection('tenants').doc(tenantId).delete();
   }
 
-  Future<void> activateSubscription(String tenantId, int months, String code) async {
+  Future<void> activateSubscription(String tenantId, int months, String code) => _requireConnection(() async {
     final issued = code.trim().toUpperCase();
     if (months <= 0 || issued.isEmpty) {
       throw ArgumentError('مدة التفعيل أو الكود غير صالح');
@@ -82,9 +85,9 @@ class SuperAdminFirestoreService {
         'expiryDate':expiry, 'timestamp':FieldValue.serverTimestamp(),
       });
     });
-  }
+  });
 
-  Future<void> activatePosSubscription(String tenantId, int months, String code) async {
+  Future<void> activatePosSubscription(String tenantId, int months, String code) => _requireConnection(() async {
     final issued=code.trim().toUpperCase();
     if(months<=0 || issued.isEmpty)throw ArgumentError('مدة التفعيل أو الكود غير صالح');
     final doc=_db.collection('tenants').doc(tenantId);
@@ -100,44 +103,28 @@ class SuperAdminFirestoreService {
       tx.update(doc,{'isActive':true,'isPosEnabled':true,'posActivationCode':issued,'posExpiryDate':expiry});
       tx.set(log,{'tenantId':tenantId,'type':'POS','expiryDate':expiry,'months':months,'timestamp':FieldValue.serverTimestamp()});
     });
-  }
+  });
 
-  Future<void> activateCarsModule(String tenantId, String code, int daysToAdd) async {
-    try {
-      final tenantDoc = await _db.collection('tenants').doc(tenantId).get();
-      if (!tenantDoc.exists) throw Exception('Tenant not found');
-
-      final data = tenantDoc.data()!;
-      data['id'] = tenantDoc.id;
-      final tenant = TenantModel.fromJson(data);
-
-      DateTime baseDate = DateTime.now();
-      if (tenant.carsExpiryDate != null && tenant.carsExpiryDate!.isAfter(baseDate)) {
-        baseDate = tenant.carsExpiryDate!;
-      }
-
-      final newExpiry = baseDate.add(Duration(days: daysToAdd));
-
-      await _db.collection('tenants').doc(tenantId).update({
-        'isCarsEnabled': true,
-        'carsExpiryDate': newExpiry.toIso8601String(),
-        'carsActivationCode': code,
+  Future<void> activateCarsModule(String tenantId,String code,int daysToAdd,{String? tier}) =>
+      _requireConnection(() async {
+        final issued = code.trim().toUpperCase();
+        if(daysToAdd<=0 || issued.isEmpty) throw ArgumentError('تحقق من مدة الاشتراك والكود');
+        final doc=_db.collection('tenants').doc(tenantId);
+        final log=_db.collection('activation_logs').doc();
+        await _db.runTransaction((tx) async {
+          final record=await tx.get(doc);
+          if(!record.exists) throw StateError('المعرض غير موجود');
+          final tenant=TenantModel.fromJson({...record.data()!,'id':tenantId});
+          final nextTier=tier ?? tenant.carsTier;
+          final same=tenant.carsActivationCode==issued && tenant.isCarsEnabled;
+          if(same) { tx.update(doc,{'carsTier':nextTier}); return; }
+          final now=DateTime.now().toUtc();
+          final previous=tenant.carsExpiryDate;
+          final expiry=(previous!=null && previous.isAfter(now)?previous:now).add(Duration(days:daysToAdd)).toIso8601String();
+          tx.update(doc,{'isActive':true,'isCarsEnabled':true,'carsTier':nextTier,'carsActivationCode':issued,'carsExpiryDate':expiry});
+          tx.set(log,{'tenantId':tenantId,'type':'CARS','expiryDate':expiry,'days':daysToAdd,'timestamp':FieldValue.serverTimestamp()});
+        });
       });
-
-      await _db.collection('tenants').doc(tenantId).collection('activation_logs').add({
-        'activationCode': code,
-        'expiryDate': newExpiry.toIso8601String(),
-        'timestamp': FieldValue.serverTimestamp(),
-        'type': 'CARS_RENEWAL_OR_ACTIVATION',
-      });
-
-      print('DEBUG SUPER_ADMIN: Cars Activation successful for $tenantId. New expiry: $newExpiry');
-    } catch (e, stack) {
-      print('CRITICAL ERROR during activateCarsModule: $e');
-      print(stack);
-      rethrow;
-    }
-  }
 
   Future<int> getTenantSubscriberCount(String tenantId) async {
     try {
@@ -211,21 +198,22 @@ class SuperAdminFirestoreService {
     });
   }
 
-  Future<void> permanentlyActivateCars(String tenantId, String code) async {
-    await _db.collection('tenants').doc(tenantId).update({
-      'isCarsEnabled': true,
-      'carsExpiryDate': null, // null means permanent
-      'carsActivationCode': code,
-    });
-
-    // Also log the activation
-    await _db.collection('tenants').doc(tenantId).collection('activation_logs').add({
-      'activationCode': code,
-      'expiryDate': 'PERMANENT',
-      'timestamp': FieldValue.serverTimestamp(),
-      'type': 'CARS_PERMANENT_ACTIVATION',
-    });
-  }
+  Future<void> permanentlyActivateCars(String tenantId, String code) =>
+      _requireConnection(() async {
+        final issued = code.trim().toUpperCase();
+        if (issued.isEmpty) throw ArgumentError('كود السيارات فارغ');
+        final tenant = _db.collection('tenants').doc(tenantId);
+        final log = _db.collection('activation_logs').doc();
+        await _db.runTransaction((tx) async {
+          final record = (await tx.get(tenant)).data();
+          if (record == null) throw StateError('المعرض غير موجود');
+          if (record['isCarsEnabled'] == true && record['carsExpiryDate'] == null &&
+              record['carsActivationCode'] == issued) return;
+          tx.update(tenant, {'isCarsEnabled':true, 'carsExpiryDate':null, 'carsActivationCode':issued});
+          tx.set(log, {'tenantId':tenantId, 'expiryDate':'PERMANENT',
+            'timestamp': FieldValue.serverTimestamp(), 'type':'CARS_PERMANENT_ACTIVATION'});
+        });
+      });
 
   Future<void> activateStorePermanently(String tenantId, String code) async {
     await _db.collection('tenants').doc(tenantId).update({

@@ -18,15 +18,11 @@ import 'core/widgets/stock_alert_listener.dart';
 import 'firebase_options.dart';
 
 void main() async {
+  var started = false;
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
-    try {
-      debugPrint('Initializing Local Database...');
-      await LocalDbService.init();
-      debugPrint('Local Database Ready.');
-    } catch (e) {
-      debugPrint('Local Database init error: $e');
-    }
+    runApp(const MaterialApp(home: Scaffold(body: Center(child: CircularProgressIndicator()))));
+    await LocalDbService.init();
 
     try {
       debugPrint('Initializing Firebase Core...');
@@ -43,7 +39,7 @@ void main() async {
       const WindowOptions windowOptions = WindowOptions(
         size: Size(1280, 720),
         center: true,
-        backgroundColor: Colors.transparent,
+        backgroundColor: Colors.white,
         skipTaskbar: false,
         titleBarStyle: TitleBarStyle.normal,
         title: 'نظام المبيعات الذكي',
@@ -57,20 +53,18 @@ void main() async {
       debugPrint('WindowManager Error: $e');
     }
 
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      
-      runApp(ProviderScope(
-        overrides: [
-          sharedPreferencesProvider.overrideWithValue(prefs),
-        ],
-        child: const MyApp(),
-      ));
-    } catch (e) {
-      runApp(const ProviderScope(child: MyApp()));
-    }
+    final prefs = await SharedPreferences.getInstance();
+
+    runApp(ProviderScope(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+      ],
+      child: const MyApp(),
+    ));
+    started = true;
   }, (error, stack) {
     debugPrint('Uncaught error: $error\n$stack');
+    if (!started) runApp(MaterialApp(home: Scaffold(body: Center(child: SelectableText('تعذّر بدء التشغيل\n$error')))));
   });
 }
 

@@ -1,3 +1,4 @@
+import '../widgets/dashboard_shortcuts.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -68,7 +69,7 @@ class DashboardScreen extends HookConsumerWidget {
                     if (currentStaff == null)
                       _buildStaffSelectionPrompt(context, ref, staffAsync)
                     else
-                      _buildFeatureGrid(context, ref, tenantId, isMobile),
+                      _buildFeatureGrid(context, ref, tenantId, currentStaff.id, isMobile),
                     
                     const SizedBox(height: 32),
                   ],
@@ -328,24 +329,15 @@ class DashboardScreen extends HookConsumerWidget {
     );
   }
 
-  Widget _buildFeatureGrid(BuildContext context, WidgetRef ref, String tenantId, bool isMobile) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'الأقسام الرئيسية',
-          style: TextStyle(fontSize: isMobile ? 18 : 20, fontWeight: FontWeight.bold, color: const Color(0xFF1E293B)),
-        ),
-        SizedBox(height: isMobile ? 16 : 24),
-        GridView.count(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          crossAxisCount: isMobile ? 2 : 4,
-          crossAxisSpacing: isMobile ? 12 : 20,
-          mainAxisSpacing: isMobile ? 12 : 20,
-          childAspectRatio: isMobile ? 0.9 : 1.1,
-          children: [
-            _DashboardCard(
+  Widget _buildFeatureGrid(BuildContext context, WidgetRef ref, String tenantId, String staffId, bool isMobile) {
+    final storageKey = 'dashboard_order/${Uri.encodeComponent(tenantId)}/${Uri.encodeComponent(staffId)}';
+    return DashboardShortcuts(
+      key: ValueKey(storageKey),
+      storageKey: storageKey,
+      preferences: ref.watch(sharedPreferencesProvider),
+      isMobile: isMobile,
+      cards: {
+            'customers': _DashboardCard(
               title: 'قاعدة العملاء',
               subtitle: 'إدارة الزبائن ونقاط الولاء',
               icon: Icons.people_alt_rounded,
@@ -353,7 +345,7 @@ class DashboardScreen extends HookConsumerWidget {
               onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CustomerListScreen())),
             ),
             if (ref.hasPermission(PosPermission.manageSales))
-              _DashboardCard(
+              'sale': _DashboardCard(
                 title: 'نقطة البيع (POS)',
                 subtitle: 'إتمام عمليات البيع والفواتير',
                 icon: Icons.point_of_sale_rounded,
@@ -361,7 +353,7 @@ class DashboardScreen extends HookConsumerWidget {
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SalesManagementScreen())),
               ),
             if (ref.hasPermission(PosPermission.viewProductStock))
-              Consumer(
+              'inventory': Consumer(
                 builder: (context, ref, child) {
                   final lowStockAsync = ref.watch(lowStockProductsProvider);
                   final expiringAsync = ref.watch(nearExpiryProductsProvider);
@@ -380,7 +372,7 @@ class DashboardScreen extends HookConsumerWidget {
                 },
               ),
             if (ref.hasPermission(PosPermission.viewReports))
-              _DashboardCard(
+              'reports': _DashboardCard(
                 title: 'التقارير المالية',
                 subtitle: 'ملخص المبيعات والأرباح',
                 icon: Icons.analytics_rounded,
@@ -388,8 +380,8 @@ class DashboardScreen extends HookConsumerWidget {
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ReportsScreen())),
               ),
             if (ref.hasPermission(PosPermission.manageOnlineOrders))
-              Builder(
-                builder: (context) {
+              'online_orders': Consumer(
+                builder: (context, ref, _) {
                   final tenant = ref.watch(tenantProvider).value;
                   final cloudAllowed = tenant?.isPosCloudAllowed ?? false;
                   return _DashboardCard(
@@ -415,7 +407,7 @@ class DashboardScreen extends HookConsumerWidget {
                 },
               ),
             if (ref.hasPermission(PosPermission.viewDebts))
-              _DashboardCard(
+              'debts': _DashboardCard(
                 title: 'الديون والحسابات',
                 subtitle: 'ديون الزبائن والموردين',
                 icon: Icons.account_balance_wallet_rounded,
@@ -423,7 +415,7 @@ class DashboardScreen extends HookConsumerWidget {
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const DebtManagementScreen())),
               ),
             if (ref.hasPermission(PosPermission.viewExpenses))
-              _DashboardCard(
+              'expenses': _DashboardCard(
                 title: 'المصاريف العامة',
                 subtitle: 'تسجيل المصاريف اليومية',
                 icon: Icons.money_off_rounded,
@@ -431,7 +423,7 @@ class DashboardScreen extends HookConsumerWidget {
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ExpenseListScreen())),
               ),
             if (ref.hasPermission(PosPermission.viewSuppliers))
-              _DashboardCard(
+              'suppliers': _DashboardCard(
                 title: 'الموردين',
                 subtitle: 'بيانات الموردين والمشتريات',
                 icon: Icons.local_shipping_rounded,
@@ -439,35 +431,35 @@ class DashboardScreen extends HookConsumerWidget {
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SupplierListScreen())),
               ),
             if (ref.hasPermission(PosPermission.viewSuppliers))
-              _DashboardCard(
+              'purchase': _DashboardCard(
                 title: 'إضافة مشتريات',
                 subtitle: 'تسجيل فاتورة شراء جديدة',
                 icon: Icons.add_shopping_cart_rounded,
                 color: Colors.teal,
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PurchaseInvoiceScreen())),
               ),
-            _DashboardCard(
+            'attendance': _DashboardCard(
               title: 'حضور الموظفين',
               subtitle: 'سجل الحضور والانصراف',
               icon: Icons.fingerprint_rounded,
               color: Colors.deepPurple,
               onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AttendanceScreen())),
             ),
-            _DashboardCard(
+            'returns': _DashboardCard(
               title: 'الراجع و الاستبدال',
               subtitle: 'إدارة مرتجعات المبيعات',
               icon: Icons.replay_rounded,
               color: Colors.deepOrange,
               onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ReturnExchangeScreen())),
             ),
-            _DashboardCard(
+            'barcodes': _DashboardCard(
               title: 'طباعة الباركود',
               subtitle: 'توليد ملصقات الأسعار',
               icon: Icons.qr_code_scanner_rounded,
               color: Colors.blueGrey,
               onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const BarcodePrintingScreen())),
             ),
-            _DashboardCard(
+            'shifts': _DashboardCard(
               title: 'إدارة الشفتات',
               subtitle: 'فتح وإغلاق وردية العمل',
               icon: Icons.lock_clock_rounded,
@@ -475,7 +467,7 @@ class DashboardScreen extends HookConsumerWidget {
               onTap: () => showDialog(context: context, builder: (_) => const ShiftManagementDialog()),
             ),
             if (ref.hasPermission(PosPermission.manageProducts))
-              _DashboardCard(
+              'products': _DashboardCard(
                 title: 'إدارة المنتجات',
                 subtitle: 'إضافة وتعديل الأصناف',
                 icon: Icons.edit_note_rounded,
@@ -483,7 +475,7 @@ class DashboardScreen extends HookConsumerWidget {
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ProductListScreen())),
               ),
             if (ref.hasPermission(PosPermission.viewReports))
-              _DashboardCard(
+              'purchase_history': _DashboardCard(
                 title: 'سجل المشتريات',
                 subtitle: 'عرض فواتير المشتريات السابقة',
                 icon: Icons.history_rounded,
@@ -491,16 +483,14 @@ class DashboardScreen extends HookConsumerWidget {
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PurchaseHistoryScreen())),
               ),
             if (ref.hasPermission(PosPermission.manageProducts))
-              _DashboardCard(
+              'categories': _DashboardCard(
                 title: 'الأصناف والتصنيفات',
                 subtitle: 'إدارة أقسام المتجر',
                 icon: Icons.grid_view_rounded,
                 color: Colors.indigoAccent,
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CategoryManagementScreen())),
               ),
-          ],
-        ),
-      ],
+      },
     );
   }
 

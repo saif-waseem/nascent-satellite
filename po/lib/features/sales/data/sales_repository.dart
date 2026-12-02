@@ -25,7 +25,7 @@ class SalesRepository {
     final cached = _customerBox.get(customerId);
     if (cached != null) return cached;
 
-    if (tenantId == 'local_default') return null;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return null;
 
     try {
       if (customerId.startsWith('user_')) {
@@ -65,7 +65,7 @@ class SalesRepository {
     
     final result = cached.take(limit).toList();
     
-    if (tenantId == 'local_default') return result;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return result;
 
     // Background fetch from remote
     _fetchRecentSalesRemote(tenantId, limit);
@@ -107,7 +107,7 @@ class SalesRepository {
     return data;
   }
 
-  Future<void> saveInvoice(String tenantId, SalesInvoiceModel invoice) async {
+  Future<String> saveInvoice(String tenantId, SalesInvoiceModel invoice) async {
     final invoiceId = invoice.id.isEmpty ? DateTime.now().millisecondsSinceEpoch.toString() : invoice.id;
     final receiptNumber = invoice.receiptNumber.isEmpty 
           ? DateTime.now().millisecondsSinceEpoch.toString() 
@@ -125,7 +125,7 @@ class SalesRepository {
     // 2. Update local stock and customer balance
     await _updateLocalStateForSale(tenantId, finalInvoice);
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return 'حُفظت الفاتورة على هذا الجهاز';
 
     // 3. Queue for sync
     await LocalDbService.addToSyncQueue(
@@ -160,6 +160,10 @@ class SalesRepository {
         );
       }
     }
+    final pending = LocalDbService.getBox<SyncQueueItem>('sync_queue').values.any((i) =>
+      i.collectionPath == 'sales_invoices/$invoiceId' && i.data['tenantId'] == tenantId);
+    if (!(_tenantBox.get(tenantId)?.isPosCloudAllowed ?? false)) return 'حُفظت الفاتورة على هذا الجهاز';
+    return pending ? 'حُفظت الفاتورة على الجهاز وتنتظر المزامنة' : 'حُفظت الفاتورة وتمت مزامنتها';
   }
 
   Future<void> _updateLocalStateForSale(String tenantId, SalesInvoiceModel invoice) async {
@@ -211,6 +215,7 @@ class SalesRepository {
     required List<SalesItem> exchangeItems,
     required double totalReturnAmount,
     required double totalExchangeAmount,
+    String? staffName, String? staffId,
   }) async {
     final productRepo = _ref.read(productRepositoryProvider);
 
@@ -232,6 +237,7 @@ class SalesRepository {
     // 1. Create a "Return Invoice" record for financial reports
     if (totalReturnAmount > 0) {
       final returnInvoice = originalInvoice.copyWith(
+        addedBy: staffName ?? 'غير مسجل', addedById: staffId ?? '',
         id: 'RET-${DateTime.now().millisecondsSinceEpoch}',
         receiptNumber: 'RET-${originalInvoice.receiptNumber}',
         items: returnedItems,
@@ -243,7 +249,7 @@ class SalesRepository {
       );
       await _salesBox.put(returnInvoice.id, returnInvoice);
       
-      if (tenantId != 'local_default') {
+      if (!LocalDbService.storesOnlyLocally(tenantId)) {
         await LocalDbService.addToSyncQueue(
           collectionPath: 'sales_invoices/${returnInvoice.id}', 
           data: await _invoiceQueueData(returnInvoice),
@@ -277,8 +283,8 @@ class SalesRepository {
         date: DateTime.now(),
         isReturned: false,
         status: SalesInvoiceStatus.finalized,
-        addedBy: originalInvoice.addedBy,
-        addedById: originalInvoice.addedById,
+        addedBy: staffName ?? 'غير مسجل',
+        addedById: staffId ?? '',
       );
       await saveInvoice(tenantId, exchangeInvoice);
     }
@@ -291,7 +297,7 @@ class SalesRepository {
         final updatedCustomer = customer.copyWith(balance: customer.balance + netDiff);
         await _customerBox.put(originalInvoice.customerId!, updatedCustomer);
         
-        if (tenantId != 'local_default') {
+        if (!LocalDbService.storesOnlyLocally(tenantId)) {
           await LocalDbService.addToSyncQueue(
             collectionPath: 'customers/${originalInvoice.customerId}', 
             data: updatedCustomer.toJson(), 

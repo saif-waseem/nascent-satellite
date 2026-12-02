@@ -121,7 +121,7 @@ class StoreProfileSetupScreen extends HookConsumerWidget {
                     sharesRewardPoints: int.tryParse(sharesRewardController.text) ?? currentTenant.sharesRewardPoints,
                     reviewRewardPoints: int.tryParse(reviewRewardController.text) ?? currentTenant.reviewRewardPoints,
                   );
-                 await ref.read(adminFirestoreServiceProvider).updateTenant(updated);
+                 await ref.read(adminFirestoreServiceProvider).updateTenant(currentTenant, updated);
                }
                if (context.mounted) context.go('/products');
             },

@@ -1262,7 +1262,7 @@ class _CartFooter extends HookConsumerWidget {
       );
 
       final tenantId = ref.read(tenantIdProvider);
-      await ref.read(salesRepositoryProvider).saveInvoice(tenantId, invoiceToSave);
+      final saveMessage = await ref.read(salesRepositoryProvider).saveInvoice(tenantId, invoiceToSave);
       
       // --- Log Sale in Audit (Non-blocking) ---
       if (currentStaff != null) {
@@ -1341,7 +1341,7 @@ class _CartFooter extends HookConsumerWidget {
         ref.invalidate(pagedGeneralProductsProvider);
         ref.invalidate(productsFutureProvider);
         
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تم حفظ الفاتورة بنجاح. رقم الوصل: ${invoiceToSave.receiptNumber}')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$saveMessage. رقم الوصل: ${invoiceToSave.receiptNumber}')));
         ref.read(salesSessionProvider.notifier).closeSession(ref.read(salesSessionProvider).activeIndex);
         if (isMobile) Navigator.pop(context);
       }

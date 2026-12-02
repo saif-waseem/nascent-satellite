@@ -77,7 +77,7 @@ class TierBadgeWidget extends HookConsumerWidget {
         return 'الباقة B • شبكة محلية';
       case 'A':
       default:
-        return 'الباقة A • مجانية';
+        return 'الباقة A • مدفوعة';
     }
   }
 

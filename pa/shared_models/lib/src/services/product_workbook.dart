@@ -33,6 +33,9 @@ class ProductWorkbook {
     'box': 'الصندوق',
     'quantity': 'كمية المخزن',
     'locationPrice': 'سعر الموقع',
+    'batch': 'رقم الدفعة',
+    'received': 'تاريخ الاستلام',
+    'expiry': 'تاريخ انتهاء الدفعة',
   };
   static const legacy = {
     'ID': 'id',
@@ -121,6 +124,9 @@ class ProductWorkbook {
             'box': loc.box,
             'quantity': loc.quantity,
             'locationPrice': loc.priceOverride,
+            'batch': loc.batchNumber,
+            'received': loc.receivedAt?.toIso8601String(),
+            'expiry': loc.expiryDate?.toIso8601String(),
           });
         }
       }
@@ -402,7 +408,6 @@ class ProductWorkbook {
         'barcode',
         'category',
         'description',
-        'total',
         'cost',
         'min',
         'unit',
@@ -439,12 +444,28 @@ class ProductWorkbook {
       final locs = [...?prior?.storageLocations];
       if (!has(r, 'warehouse')) {
         if (prior != null ||
-            ['shelf', 'box', 'locationPrice'].any((k) => has(r, k)))
+            [
+              'shelf',
+              'box',
+              'locationPrice',
+              'batch',
+              'received',
+              'expiry',
+            ].any((k) => has(r, k)))
           bad(n, 'اسم المخزن مطلوب');
       } else {
         if (prior != null && locs.isEmpty)
           bad(n, 'لا تخلط صفاً بلا موقع مع مواقع التنويعة');
+        DateTime? date(String key) {
+          if (!has(r, key)) return null;
+          return DateTime.tryParse(r[key]!) ??
+              bad(n, 'تاريخ غير صالح في ' + headers[key]!);
+        }
+
         final loc = ProductStorageLocation(
+          batchNumber: has(r, 'batch') ? r['batch'] : null,
+          receivedAt: date('received'),
+          expiryDate: date('expiry'),
           warehouseName: r['warehouse']!,
           shelf: has(r, 'shelf') ? r['shelf'] : null,
           box: has(r, 'box') ? r['box'] : null,
@@ -452,11 +473,7 @@ class ProductWorkbook {
           priceOverride: optional(r, 'locationPrice', n),
         );
         if (locs.any(
-          (v) =>
-              v.warehouseName == loc.warehouseName &&
-              v.shelf == loc.shelf &&
-              v.box == loc.box &&
-              v.priceOverride == loc.priceOverride,
+          (v) => v.sameLot(loc) && v.priceOverride == loc.priceOverride,
         ))
           bad(n, 'موقع مكرر للتنويعة');
         locs.add(loc);
@@ -469,14 +486,58 @@ class ProductWorkbook {
         storageLocations: locs,
       );
     }
+    for (final previous in old?.variants ?? <ProductVariant>[]) {
+      final key = (previous.color, previous.size);
+      final imported = variants[key];
+      if (imported == null ||
+          imported.storageLocations.isEmpty ||
+          previous.storageLocations.isEmpty)
+        continue;
+      final allocated = previous.storageLocations.fold<int>(
+        0,
+        (sum, loc) => sum + loc.quantity,
+      );
+      final adjusted = imported.stock + previous.stock - allocated;
+      if (adjusted < 0) bad(first, 'كمية التنويعة بعد التعديل سالبة');
+      variants[key] = imported.copyWith(stock: adjusted);
+    }
     final count = variants.values.fold<int>(0, (a, b) => a + b.stock);
-    final total = has(d, 'total')
-        ? whole(d['total']!, first, 'total')
-        : variants.isNotEmpty
-        ? count
-        : old?.stockQuantity ?? 0;
-    if (variants.isNotEmpty && count != total)
-      bad(first, 'مجموع كميات الصفوف لا يساوي الكمية الإجمالية');
+    final totals = <int>{
+      for (final (n, row) in rows)
+        if (has(row, 'total')) whole(row['total']!, n, 'total'),
+    };
+    if (totals.length > 1 && old != null) totals.remove(old.stockQuantity);
+    if (totals.length > 1) bad(first, 'توجد قيم إجمالية متعارضة للمنتج نفسه');
+    final oldCount = old?.variants.fold<int>(0, (sum, v) => sum + v.stock) ?? 0;
+    final residual = old != null && old.variants.isNotEmpty
+        ? old.stockQuantity - oldCount
+        : 0;
+    var total =
+        totals.firstOrNull ??
+        (variants.isEmpty
+            ? old?.stockQuantity ?? 0
+            : count + (residual > 0 ? residual : 0));
+    if (variants.isNotEmpty && count != total) {
+      if (old != null && total == old.stockQuantity && residual >= 0) {
+        total = count + residual;
+      } else if (old != null &&
+          count == oldCount &&
+          rows.length == 1 &&
+          residual == 0) {
+        final key = variants.keys.single, v = variants[key]!;
+        variants[key] = v.copyWith(
+          stock: total,
+          storageLocations: [
+            for (final loc in v.storageLocations) loc.copyWith(quantity: total),
+          ],
+        );
+      } else if (old == null || residual < 0 || total != count + residual) {
+        bad(
+          first,
+          'مجموع كميات الصفوف ($count) يختلف عن الإجمالي ($total). حدّد كمية كل دفعة ليتطابق التوزيع.',
+        );
+      }
+    }
     final kept = advanced
         ? variants.values.toList()
         : old?.variants ?? <ProductVariant>[];

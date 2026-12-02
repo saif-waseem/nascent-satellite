@@ -51,7 +51,7 @@ class _ShopInfoForm extends HookConsumerWidget {
           currencyUnit: currencyController.text,
           logoUrl: logoController.text.trim().isEmpty ? null : logoController.text.trim(),
         );
-        await ref.read(tenantRepositoryProvider).updateTenant(updatedTenant);
+        await ref.read(tenantRepositoryProvider).updateTenant(tenant, updatedTenant);
         // Trigger immediate sync
         ref.read(mediaSyncProvider.notifier).syncAll();
         if (context.mounted) {

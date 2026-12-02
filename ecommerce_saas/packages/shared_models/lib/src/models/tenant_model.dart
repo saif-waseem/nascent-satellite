@@ -87,6 +87,7 @@ class TenantModel extends Equatable {
 
   // ==================== Tiers & Super Admin Controls ====================
   @HiveField(37)
+  final String carsTier;
   final String posTier; // 'A', 'B', 'C', 'D'
   @HiveField(38)
   final int posDeviceLimit; // 1 (Tier A), 5 (Tier B), 10 (Tier C), -1 (Unlimited Tier D)
@@ -156,6 +157,7 @@ class TenantModel extends Equatable {
     this.carsExpiryDate,
     this.carsActivationCode,
     // Tiers defaults
+    this.carsTier = 'A',
     this.posTier = 'A',
     this.posDeviceLimit = 1,
     this.isTrialActive = false,
@@ -209,6 +211,7 @@ class TenantModel extends Equatable {
         isCarsEnabled,
         carsExpiryDate,
         carsActivationCode,
+        carsTier,
         posTier,
         posDeviceLimit,
         isTrialActive,
@@ -263,6 +266,7 @@ class TenantModel extends Equatable {
       'carsExpiryDate': carsExpiryDate?.toIso8601String(),
       'carsActivationCode': carsActivationCode,
       // Tiers fields in JSON
+      'carsTier': carsTier,
       'posTier': posTier,
       'posDeviceLimit': posDeviceLimit,
       'isTrialActive': isTrialActive,
@@ -325,6 +329,7 @@ class TenantModel extends Equatable {
       carsExpiryDate: parseDate(json['carsExpiryDate']),
       carsActivationCode: json['carsActivationCode'] as String?,
       // Tiers fields parsing
+      carsTier: (json['carsTier'] ?? json['cars_tier'] ?? json['posTier'] ?? 'A') as String,
       posTier: json['posTier'] as String? ?? 'A',
       posDeviceLimit: json['posDeviceLimit'] as int? ?? 1,
       isTrialActive: json['isTrialActive'] as bool? ?? false,
@@ -379,6 +384,7 @@ class TenantModel extends Equatable {
     DateTime? carsExpiryDate,
     String? carsActivationCode,
     // Tiers copyWith
+    String? carsTier,
     String? posTier,
     int? posDeviceLimit,
     bool? isTrialActive,
@@ -430,6 +436,7 @@ class TenantModel extends Equatable {
       isCarsEnabled: isCarsEnabled ?? this.isCarsEnabled,
       carsExpiryDate: carsExpiryDate ?? this.carsExpiryDate,
       carsActivationCode: carsActivationCode ?? this.carsActivationCode,
+      carsTier: carsTier ?? this.carsTier,
       posTier: posTier ?? this.posTier,
       posDeviceLimit: posDeviceLimit ?? this.posDeviceLimit,
       isTrialActive: isTrialActive ?? this.isTrialActive,

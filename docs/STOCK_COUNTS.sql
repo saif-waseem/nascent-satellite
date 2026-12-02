@@ -33,6 +33,7 @@ BEGIN
    RAISE EXCEPTION 'Movement reference already used';
  END IF;
  IF p_expected<>p_counted THEN
+   PERFORM pg_catalog.set_config('cashier.count_reason',left(p_reason,250),true);
    PERFORM public.apply_simple_stock_movement(p_tenant,p_operation,p_product,p_counted-p_expected);
  END IF;
  INSERT INTO cashier_private.stock_counts(tenant_id,operation_id,product_id,expected_quantity,counted_quantity,reason)

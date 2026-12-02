@@ -76,7 +76,7 @@ class ActivationTab extends ConsumerWidget {
         ),
         title: Text(
           isExpiredGrace
-              ? 'انتهت مدة الاشتراك (وضع باقة A المحلي)'
+              ? 'انتهت مدة الاشتراك، يرجى التجديد'
               : (isActivated ? 'النسخة مفعلة • الباقة $tier' : 'النسخة غير مفعلة'),
         ),
         subtitle: Text(

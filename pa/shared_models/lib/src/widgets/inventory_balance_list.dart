@@ -23,6 +23,7 @@ class InventoryBalanceList extends StatelessWidget {
   Widget build(BuildContext context) {
     if (products.isEmpty) return const Center(child: Text('لا توجد أصناف'));
     return ListView.builder(
+      padding: EdgeInsets.only(bottom: 88 + MediaQuery.paddingOf(context).bottom),
       itemCount: products.length,
       itemBuilder: (context, i) {
         final p = products[i];
@@ -63,11 +64,12 @@ class InventoryBalanceList extends StatelessWidget {
                 ),
             ],
           ),
-          subtitle: Text(
+          subtitle: Align(alignment: AlignmentDirectional.centerStart, child: TextButton.icon(
+            onPressed: () => onOpenRecord(p), icon:const Icon(Icons.history,size:18), label:Text(
             sellable != p.stockQuantity
                 ? 'الصالح للبيع: $sellable | الإجمالي: ${p.stockQuantity} ${p.unit ?? ''}'
                 : 'الرصيد: ${p.stockQuantity} ${p.unit ?? ''}',
-          ),
+          ))),
           children: [
             if (onReceiveBatch != null)
               ListTile(

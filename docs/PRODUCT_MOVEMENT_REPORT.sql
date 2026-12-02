@@ -18,9 +18,9 @@ BEGIN
  INTO lines FROM a FULL JOIN b USING(color,size) WHERE coalesce(a.qty,0)<>coalesce(b.qty,0);
  GET DIAGNOSTICS trace = PG_CONTEXT;
  source:=CASE WHEN trace LIKE '%sync_confirmed_order_stock(%' THEN 'طلب المتجر'
- WHEN trace LIKE '%count_cashier_product(%' THEN 'جرد وتسوية'
+ WHEN trace LIKE '%count_cashier_product(%' THEN concat_ws(' • ','جرد وتسوية',nullif(current_setting('cashier.count_reason',true),''))
  WHEN trace LIKE '%write_cashier_catalog(%' THEN 'تحديث من الكاشير'
- WHEN trace LIKE '%submit_cashier_stock(%' THEN 'حركة الكاشير'
+ WHEN trace LIKE '%submit_cashier_stock(%' THEN coalesce(nullif(current_setting('cashier.movement_note',true),''),'حركة الكاشير')
  WHEN trace LIKE '%undo_product_edit(%' THEN 'تراجع عن إدخال'
  ELSE 'إدخال أو تعديل مخزون' END;
  IF prior<>new.stock_quantity OR lines<>'[]' THEN

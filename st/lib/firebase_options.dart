@@ -8,6 +8,7 @@ class DefaultFirebaseOptions {
       return web;
     }
     switch (defaultTargetPlatform) {
+      case TargetPlatform.windows:
       case TargetPlatform.android:
         return android;
       case TargetPlatform.macOS:

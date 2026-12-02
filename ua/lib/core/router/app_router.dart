@@ -118,11 +118,11 @@ final appRouterProvider = Provider((ref) {
       ),
       GoRoute(
         path: '/login',
-        builder: (context, state) => const LoginScreen(),
+        builder: (context, state) => LoginScreen(checkout:state.uri.queryParameters['next']=='checkout'),
       ),
       GoRoute(
         path: '/register',
-        builder: (context, state) => RegisterScreen(referral: state.uri.queryParameters['ref'] ?? ''),
+        builder: (context, state) => RegisterScreen(checkout:state.uri.queryParameters['next']=='checkout',social:state.uri.queryParameters['social']=='1',referral: state.uri.queryParameters['ref'] ?? ''),
       ),
       GoRoute(
         path: '/order-details/:orderId',

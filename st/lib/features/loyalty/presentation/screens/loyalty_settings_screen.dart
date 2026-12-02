@@ -105,7 +105,7 @@ class LoyaltySettingsScreen extends ConsumerWidget {
                 subtitle: Text(AppStrings.get('first_order_discount_desc', lang)),
                 value: tenant.firstOrderDiscountEnabled,
                 onChanged: (v) {
-                  ref.read(adminFirestoreServiceProvider).updateTenant(tenant.copyWith(firstOrderDiscountEnabled: v));
+                  ref.read(adminFirestoreServiceProvider).updateTenant(tenant, tenant.copyWith(firstOrderDiscountEnabled: v));
                 },
               ),
               if (tenant.firstOrderDiscountEnabled)
@@ -163,7 +163,7 @@ class LoyaltySettingsScreen extends ConsumerWidget {
               if (newVal != null) {
                 final json = tenant.toJson();
                 json[field] = isInt ? newVal.toInt() : newVal;
-                ref.read(adminFirestoreServiceProvider).updateTenant(TenantModel.fromJson(json));
+                ref.read(adminFirestoreServiceProvider).updateTenant(tenant, TenantModel.fromJson(json));
                 Navigator.pop(ctx);
               }
             },

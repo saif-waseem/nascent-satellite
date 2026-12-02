@@ -95,11 +95,12 @@ class FirestoreRestService {
     final url = '$baseUrl/$path?key=$apiKey';
     final firestoreData = _toFirestore(data, path);
     
-    // Optimistic cache update for single document
-    await _saveToCache(url, data);
+    // Tenant settings must be acknowledged by the server before replacing its cached document.
+    final tenantSettings = path.startsWith('tenants/') && path.split('/').length == 2;
+    if (!tenantSettings) await _saveToCache(url, data);
 
     if (authToken == null) {
-      if (path.startsWith('products/')) throw NetworkError();
+      if (tenantSettings || (path.startsWith('products/') || path.startsWith('categories/'))) throw NetworkError();
       debugPrint('OFFLINE MODE: Document saved to cache only: $path');
       return;
     }
@@ -138,18 +139,18 @@ class FirestoreRestService {
 
   Future<void> deleteDocument(String path) async {
     if (authToken == null) {
-      if (path.startsWith('products/')) throw NetworkError();
+      if ((path.startsWith('products/') || path.startsWith('categories/'))) throw NetworkError();
       return;
     }
     try {
       final response = await http.delete(Uri.parse('$baseUrl/$path?key=$apiKey'), headers: _headers);
       if (![200,204,404].contains(response.statusCode)) {
-        if(path.startsWith('products/')) throw NetworkError();
+        if((path.startsWith('products/') || path.startsWith('categories/'))) throw NetworkError();
         debugPrint('REST ERROR: deleteDocument failed ${response.statusCode}: ${response.body}');
       }
     } catch (e) {
       debugPrint('REST ERROR: deleteDocument($path) -> $e');
-      if(path.startsWith('products/')) rethrow;
+      if((path.startsWith('products/') || path.startsWith('categories/'))) rethrow;
     }
   }
 
@@ -260,7 +261,7 @@ class FirestoreRestService {
   Map<String, dynamic> _toFirestore(Map<String, dynamic> data, [String? path]) {
     final fields = <String, dynamic>{};
     data.forEach((key, value) {
-      if (key == 'id' || key == 'name') return; 
+      if (key == 'id') return;
       final mapped = _mapValue(value);
       if (mapped != null) {
         fields[key] = mapped;

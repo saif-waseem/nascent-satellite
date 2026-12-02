@@ -34,3 +34,6 @@ export 'src/services/buyer_account_api.dart';
 export 'src/utils/currency_defaults.dart';
 export 'src/utils/batch_inventory_helper.dart';
 export 'src/widgets/tier_badge_widget.dart';
+
+export 'src/services/category_catalog.dart';
+export 'src/widgets/product_import_preview.dart';

@@ -31,33 +31,35 @@ class ProductRepository {
   Box<ProductModel> get box => _box;
   Box<ProductModel> get _box => LocalDbService.getBox<ProductModel>('products');
 
-  static bool _hasRepairedIntegrity = false;
+
 
   void _notifyStockChanged() {
     _ref.read(productStockVersionProvider.notifier).increment();
   }
 
-  Future<List<ProductModel>> getProducts(String tenantId, {int limit = 50}) async {
-    // Perform self-healing once per session
-    if (!_hasRepairedIntegrity) {
-      _hasRepairedIntegrity = true;
-      repairAllProductsIntegrity();
-    }
+  final _refreshes = <String,Future<List<ProductModel>>>{};
 
+  Future<List<ProductModel>> getProducts(String tenantId, {int limit = 50}) =>
+      _refreshes.putIfAbsent(tenantId, () => _refreshProducts(tenantId)
+          .whenComplete(() { _refreshes.remove(tenantId); }));
+
+  Future<List<ProductModel>> _refreshProducts(String tenantId) async {
     // 1. Return cached products first for immediate UI update
     final cached = _box.values.where((p) => p.tenantId == tenantId && !p.isArchived).toList();
     cached.sort((a, b) => a.name.compareTo(b.name));
     
-    if (tenantId == 'local_default') return cached;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return cached;
 
     // Immediately return local cache if offline to avoid overwriting from old HTTP query cache
     final isOnline = _ref.read(syncStatusProvider).isOnline;
-    if (!isOnline) {
+    if (!isOnline || !_ref.read(syncStatusProvider).isCloudAllowed) {
       return cached;
     }
 
     // 2. Fetch from remote in background (if online)
     try {
+      final beforeRead = {for (final p in _box.values.where((p)=>p.tenantId==tenantId)) p.id:p};
+      bool changedLocally(String id) => !identical(beforeRead[id], _box.get(id));
       List<ProductModel> remoteProducts;
       bool primary=true;
       try{remoteProducts=await ProductCatalog.read(tenantId);}catch(_){primary=false;
@@ -98,12 +100,12 @@ class ProductRepository {
           for(final movement in item.data['_stockMovements'] as List) movement['product'] as String};
       if(primary){
         final ids=remoteProducts.map((p)=>p.id).toSet();
-        for(final p in _box.values.where((p)=>p.tenantId==tenantId && !ids.contains(p.id) && !pending.contains(p.id)).toList()){
+        for(final p in _box.values.where((p)=>p.tenantId==tenantId && !ids.contains(p.id) && !pending.contains(p.id) && !changedLocally(p.id)).toList()){
           await _box.delete(p.id);
         }
       }
       for (var p in remoteProducts) {
-        if(pending.contains(p.id)){
+        if(pending.contains(p.id) || changedLocally(p.id)){
           continue;
         }
 
@@ -119,18 +121,19 @@ class ProductRepository {
       return _box.values.where((p)=>p.tenantId==tenantId&&!p.isArchived).toList()..sort((a,b)=>a.name.compareTo(b.name));
     } catch (e) {
       debugPrint('Offline/Error fetching products: $e');
-      return cached;
+      return _box.values.where((p)=>p.tenantId==tenantId && !p.isArchived).toList()..sort((a,b)=>a.name.compareTo(b.name));
     }
   }
 
   Future<List<ProductModel>> _sharedBalances(String tenant, List<ProductModel> products) async {
-    if (tenant == 'local_default' || products.isEmpty) return products;
+    if (LocalDbService.storesOnlyLocally(tenant) || products.isEmpty || !_ref.read(syncStatusProvider).isCloudAllowed) return products;
     final service = _ref.read(cashierStockProvider);
     if (!await service.linked(tenant)) return products;
     try {
       final balances = await service.balances(tenant, products.where((p) => p.variants.isEmpty).map((p) => p.id));
       final pending = <String>{};
       for (final item in LocalDbService.getBox<SyncQueueItem>('sync_queue').values) {
+        if (item.collectionPath.startsWith('catalog/') && item.data['tenantId'] == tenant) pending.add(item.collectionPath.split('/').last);
         final lines = item.data['_stockMovements'];
         if (lines is List && item.data['tenantId'] == tenant) {
           for (final line in lines) { pending.add(line['product'] as String); }
@@ -194,11 +197,11 @@ class ProductRepository {
     final row=CatalogUndo.restore(ProductCatalog.encode(current),entry);
     await saveProduct(tenant,ProductCatalog.decode(row),recordUndo:false,undoExpected:Map<String,dynamic>.from(entry['expected'] as Map));
   }
-  Future<void> saveProduct(String tenantId, ProductModel product,{String? batchId,bool recordUndo=true,Map<String,dynamic>? undoExpected}) async {
+  Future<void> saveProduct(String tenantId, ProductModel product,{String? batchId,bool recordUndo=true,bool validatedImport=false,Map<String,dynamic>? undoExpected}) async {
     final productId = product.id.isEmpty ? DateTime.now().millisecondsSinceEpoch.toString() : product.id;
     
     // Force integrity before saving
-    final productWithIntegrity = _ensureDataIntegrity(product);
+    final productWithIntegrity = validatedImport || undoExpected != null ? product : _ensureDataIntegrity(product);
     
     final updatedProduct = productWithIntegrity.copyWith(
       id: productId,
@@ -206,7 +209,7 @@ class ProductRepository {
     );
     
     final previous = _box.get(productId);
-    if(tenantId!='local_default') await _queueCatalog(tenantId,productId,previous,updatedProduct,undoExpected:undoExpected);
+    if(!LocalDbService.storesOnlyLocally(tenantId)) await _queueCatalog(tenantId,productId,previous,updatedProduct,undoExpected:undoExpected);
     // Always save to local first
     await _box.put(productId, updatedProduct);
     if(recordUndo) await undo.record(tenantId,previous,updatedProduct,batchId);
@@ -214,7 +217,7 @@ class ProductRepository {
     // Notify UI of local update
     _notifyStockChanged();
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
     await _ref.read(syncStatusProvider.notifier).syncPending().timeout(
       const Duration(seconds: 8),
       onTimeout: () {},
@@ -239,25 +242,10 @@ class ProductRepository {
     return _ensureDataIntegrity(product);
   }
 
-  /// Utility to fix all products in the box
-  Future<void> repairAllProductsIntegrity() async {
-    final allProducts = _box.values.toList();
-    int fixedCount = 0;
-    
-    for (var p in allProducts) {
-      final repaired = _ensureDataIntegrity(p);
-      if (repaired.stockQuantity != p.stockQuantity || repaired.variants != p.variants) {
-        await _box.put(p.id, repaired);
-        fixedCount++;
-      }
-    }
-    debugPrint('Data Integrity: Repaired $fixedCount products.');
-  }
-
   Future<void> deleteProduct(String tenantId, String productId, {bool permanent = false}) async {
     final previous=_box.get(productId);
     if(previous==null || previous.tenantId!=tenantId)return;
-    if(tenantId!='local_default')await _queueCatalog(tenantId,productId,previous,permanent?null:previous.copyWith(isArchived:true));
+    if(!LocalDbService.storesOnlyLocally(tenantId))await _queueCatalog(tenantId,productId,previous,permanent?null:previous.copyWith(isArchived:true));
     // Local delete
     if (permanent) {
       await _box.delete(productId);
@@ -269,7 +257,7 @@ class ProductRepository {
     // Notify UI of local update
     _notifyStockChanged();
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
     await _ref.read(syncStatusProvider.notifier).syncPending().timeout(
       const Duration(seconds: 8),
       onTimeout: () {},
@@ -281,13 +269,13 @@ class ProductRepository {
     try {
       final localMatch = _box.values.where((p) => p.tenantId==tenantId && p.barcode == barcode && !p.isArchived).firstOrNull;
       if (localMatch != null) {
-        return _ensureDataIntegrity(localMatch);
+        return localMatch;
       }
     } catch (e) {
       debugPrint('Local Barcode Lookup Error: $e');
     }
 
-    if (tenantId == 'local_default') return null;
+    if (LocalDbService.storesOnlyLocally(tenantId) || !_ref.read(syncStatusProvider).isCloudAllowed) return null;
       
     try {return (await ProductCatalog.read(tenantId,barcode:barcode)).where((p)=>!p.isArchived).firstOrNull;}catch(_){}
     try {
@@ -307,9 +295,8 @@ class ProductRepository {
       final results = await _restService.runQuery('products', query);
       if (results.isEmpty) return null;
       final p = ProductModel.fromJson(results.first);
-      final withIntegrity = _ensureDataIntegrity(p);
-      await _box.put(p.id, withIntegrity);
-      return withIntegrity;
+      await _box.put(p.id, p);
+      return p;
     } catch (e) {
       debugPrint('Remote Barcode Lookup Failed (Offline?): $e');
       return null;
@@ -386,7 +373,7 @@ class ProductRepository {
     }
 
     // If no specific variant found but adjustment is needed
-    if (!variantFound && updatedVariants.isEmpty && warehouseName != null && warehouseName.trim().isNotEmpty) {
+    if (!invoiceMovement && !variantFound && updatedVariants.isEmpty && warehouseName != null && warehouseName.trim().isNotEmpty) {
       final newQty = (product.stockQuantity + adjustment).clamp(0, 999999);
       updatedVariants.add(ProductVariant(
         color: 'Default',
@@ -458,7 +445,7 @@ class ProductRepository {
       expiryDate: BatchInventoryHelper.earliestValidExpiry(draftProduct) ?? product.expiryDate,
     );
     
-    if(tenantId!='local_default' && (!invoiceMovement || product.variants.isNotEmpty)){
+    if(!LocalDbService.storesOnlyLocally(tenantId) && (!invoiceMovement || product.variants.isNotEmpty)){
       await _queueCatalog(tenantId,productId,product,updatedProduct);
       await _box.put(productId,updatedProduct);
       _notifyStockChanged();
@@ -470,7 +457,7 @@ class ProductRepository {
     }
     await _box.put(productId, updatedProduct);
     _notifyStockChanged();
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
     try {
       await _restService.setDocument('products/$productId', updatedProduct.toJson(), isUpdate: true);
     } catch (e) {
@@ -503,7 +490,7 @@ class ProductRepository {
   }
 
   Future<({List<ProductModel> products, String? lastDocId})> getProductsPaginated(String tenantId, {int limit = 50, String? lastDocId}) async {
-    if(lastDocId==null && tenantId!='local_default') await getProducts(tenantId);
+    if(lastDocId==null && !LocalDbService.storesOnlyLocally(tenantId)) await getProducts(tenantId);
     final allProducts = _box.values.where((p) => p.tenantId == tenantId && !p.isArchived).toList();
     allProducts.sort((a, b) => a.id.compareTo(b.id));
 

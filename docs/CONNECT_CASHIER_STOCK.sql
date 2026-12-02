@@ -36,6 +36,9 @@ BEGIN
   END IF;
   FOR movement IN SELECT value FROM jsonb_array_elements(p_movements)
                   ORDER BY value->>'product', value->>'operation' LOOP
+    PERFORM pg_catalog.set_config('cashier.movement_note',concat_ws(' • ',
+      CASE WHEN (movement->>'delta')::int < 0 THEN 'بيع' ELSE 'إرجاع' END,
+      nullif(left(movement->>'receipt',80),''),nullif(left(movement->>'staff',100),'')),true);
     PERFORM public.apply_simple_stock_movement(p_tenant, (movement->>'operation')::uuid,
       movement->>'product', (movement->>'delta')::integer);
   END LOOP;

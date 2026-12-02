@@ -308,7 +308,7 @@ class _CartSummaryBar extends StatelessWidget {
                         onPressed: () {
                           final user = ref.read(userProvider).value;
                           if (user == null) {
-                            context.push('/login');
+                            context.push('/login?next=checkout');
                           } else {
                             context.push('/checkout');
                           }

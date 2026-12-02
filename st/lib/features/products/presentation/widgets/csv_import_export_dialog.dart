@@ -140,12 +140,11 @@ class CsvImportExportDialog extends HookConsumerWidget {
       final existingIds={for(final p in existing)p.id:p};
       final changes=products.where((p)=>existingIds[p.id]!=p).toList();
       final unchanged=products.length-changes.length;
-      final updates=changes.where((p)=>existingIds.containsKey(p.id)).length;
       if(changes.isEmpty){
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('الملف مطابق للسجل. $unchanged منتج دون تغيير.')));
         return;
       }
-      final proceed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('مراجعة الاستيراد'),content:Text('إضافة ${changes.length-updates} منتج وتحديث $updates. دون تغيير: $unchanged. هل تريد الحفظ؟'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('حفظ'))]));
+      final proceed=await confirmProductImport(context,changes,existingIds,unchanged);
       if(proceed!=true || !context.mounted)return;
       final batch=CatalogUndo.batch();
       for(final product in changes){
@@ -154,6 +153,6 @@ class CsvImportExportDialog extends HookConsumerWidget {
         saved++;
       }
       if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('تم حفظ $saved منتج')));
-    }catch(e){if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('تم حفظ $saved منتج. $e')));}
+    }catch(e){if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text((saved == 0 ? 'لم يُحفظ أي منتج. ' : 'تم حفظ $saved منتج. ') + (e is FormatException ? e.message : e.toString()))));}
   }
 }

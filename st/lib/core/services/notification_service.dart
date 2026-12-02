@@ -18,8 +18,8 @@ class NotificationService {
   Function(String orderId)? onNotificationClick;
 
   Future<void> initialize(String tenantId) async {
-    if (kIsWeb) {
-      debugPrint('NotificationService: Skipping OneSignal/FCM init on Web for now.');
+    if (kIsWeb || defaultTargetPlatform == TargetPlatform.windows) {
+      debugPrint('NotificationService: Skipping OneSignal/FCM init on this platform.');
       return;
     }
     // 0. Initialize OneSignal

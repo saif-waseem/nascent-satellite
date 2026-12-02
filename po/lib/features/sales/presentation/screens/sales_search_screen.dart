@@ -1,3 +1,4 @@
+import '../../../../core/providers/permissions_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -274,7 +275,9 @@ class _SalesInvoiceDetailView extends HookConsumerWidget {
             .read(salesRepositoryProvider)
             .processReturnAndExchange(
               tenantId: tenantId, 
-              originalInvoice: invoice, 
+              originalInvoice: invoice,
+              staffName: ref.read(currentStaffProvider)?.name,
+              staffId: ref.read(currentStaffProvider)?.id, 
               returnedItems: [returnedItem],
               exchangeItems: [],
               totalReturnAmount: returnQty * item.unitPrice,

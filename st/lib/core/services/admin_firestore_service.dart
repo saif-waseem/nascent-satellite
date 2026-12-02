@@ -10,14 +10,17 @@ class AdminFirestoreService {
   Stream<TenantModel?> getTenant(String tenantId) {
     return _db.collection('tenants').doc(tenantId).snapshots().map((doc) {
       if (!doc.exists || doc.data() == null) return null;
-      final data = doc.data()!;
+      final data = doc.data()!.map((key, value) =>
+          MapEntry(key, value is Timestamp ? value.toDate() : value));
       data['id'] = doc.id;
       return TenantModel.fromJson(data);
     });
   }
 
-  Future<void> updateTenant(TenantModel tenant) async {
-    await _db.collection('tenants').doc(tenant.id).set(tenant.toJson(), SetOptions(merge: true));
+  Future<void> updateTenant(TenantModel previous, TenantModel tenant) async {
+    final changes = tenant.settingsChangesSince(previous);
+    if (changes.isEmpty) return;
+    await _db.collection('tenants').doc(tenant.id).set(changes, SetOptions(merge: true));
   }
 
   // --- Categories ---
@@ -44,7 +47,7 @@ class AdminFirestoreService {
   }
 
   Future<void> updateCategory(CategoryModel category, String tenantId) async {
-    await _db.collection('categories').doc(category.id).set(category.toJson(), SetOptions(merge: true));
+    await _db.collection('categories').doc(category.id).set({...category.toJson(),'tenantId':tenantId}, SetOptions(merge: true));
   }
 
   Future<void> deleteCategory(String categoryId, String tenantId) async {

@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 export 'package:hive_ce/hive.dart';
 import 'package:shared_models/shared_models.dart';
@@ -7,7 +9,14 @@ import '../models/sync_queue_item.dart';
 class LocalDbService {
   static Future<void> init() async {
     final appDocDir = await getApplicationDocumentsDirectory();
-    await Hive.initFlutter(appDocDir.path);
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      final support = await getApplicationSupportDirectory();
+      final destination = Directory('${support.path}/cashier_database');
+      await prepareWindowsDatabase(appDocDir, destination);
+      Hive.init(destination.path);
+    } else {
+      await Hive.initFlutter(appDocDir.path);
+    }
 
     // Register All Adapters from shared_models
     Hive.registerAdapter(ProductModelAdapter());
@@ -47,6 +56,53 @@ class LocalDbService {
     await Hive.openBox<TenantModel>('tenants');
     await Hive.openBox<SyncQueueItem>('sync_queue');
 
+  }
+
+  /// Publish the complete copy in one rename so an interrupted migration can retry.
+  static Future<void> prepareWindowsDatabase(Directory legacy, Directory target) async {
+    if (await target.exists()) return;
+    await target.parent.create(recursive: true);
+    final staging = await target.parent.createTemp('cashier-migration-');
+    try {
+      const boxes = ['products', 'categories', 'sales', 'purchases', 'suppliers',
+        'customers', 'expenses', 'staff', 'tenants', 'sync_queue'];
+      final files = await legacy.list().where((file) =>
+          boxes.any((box) => file.uri.pathSegments.last == '$box.hive')).toList();
+      for (final file in files) {
+        final copy = File('${staging.path}/${file.uri.pathSegments.last}');
+        final input = await File(file.path).open();
+        try {
+          final output = await copy.open(mode: FileMode.write);
+          try {
+            while (true) {
+              final chunk = await input.read(64 * 1024);
+              if (chunk.isEmpty) break;
+              await output.writeFrom(chunk);
+            }
+          } finally {
+            await output.close();
+          }
+        } finally {
+          await input.close();
+        }
+      }
+      await staging.rename(target.path);
+    } on FileSystemException catch (error) {
+      if (await target.exists()) return;
+      if (error.osError?.errorCode == 362) {
+        throw StateError('شغّل OneDrive لإتاحة ملفات الكاشير القديمة، ثم أعد فتح الكاشير. بقيت الفواتير وسجل المزامنة في مكانهما.');
+      }
+      rethrow;
+    } finally {
+      if (await staging.exists()) await staging.delete(recursive: true);
+    }
+  }
+
+  /// An activated local subscription keeps business records under its real shop ID.
+  static bool storesOnlyLocally(String tenantId) {
+    if (tenantId == 'local_default' || tenantId.isEmpty) return true;
+    final tenant = getBox<TenantModel>('tenants').get(tenantId);
+    return tenant == null || tenant.effectivePosTier == 'A';
   }
 
   // Helper methods to interact with boxes

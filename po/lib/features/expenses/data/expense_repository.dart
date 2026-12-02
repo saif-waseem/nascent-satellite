@@ -19,7 +19,7 @@ class ExpenseRepository {
     final cached = _expenseBox.values.where((e) => e.tenantId == tenantId).toList()
       ..sort((a, b) => b.date.compareTo(a.date));
     
-    if (tenantId == 'local_default') return cached;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return cached;
 
     // Background fetch
     _fetchExpensesRemote(tenantId);
@@ -54,7 +54,7 @@ class ExpenseRepository {
     
     await _expenseBox.put(id, finalExpense);
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
 
     await LocalDbService.addToSyncQueue(
       collectionPath: 'expenses/$id', 
@@ -66,7 +66,7 @@ class ExpenseRepository {
   Future<void> deleteExpense(String tenantId, String expenseId) async {
     await _expenseBox.delete(expenseId);
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
 
     await LocalDbService.addToSyncQueue(
       collectionPath: 'expenses/$expenseId', 

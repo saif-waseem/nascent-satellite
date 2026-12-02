@@ -73,7 +73,10 @@ class ProductListScreen extends HookConsumerWidget {
                   label: const Text('تراجع عن آخر تعديل', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   onPressed: () {
                     final repo = ref.read(adminSupabaseServiceProvider), tenant = ref.read(currentTenantIdProvider);
-                    repo.undo.show(context, tenant, (entry) => repo.undoEntry(tenant, entry));
+                    repo.undo.show(context, tenant, (entry) async {
+                      await repo.undoEntry(tenant, entry);
+                      ref.invalidate(adminProductsProvider);
+                    });
                   },
                 ),
               ),
@@ -219,7 +222,7 @@ class ProductListScreen extends HookConsumerWidget {
                             toggleSelection(product.id);
                           }
                         },
-                        onTap: selectionMode.value ? () => toggleSelection(product.id) : null,
+                        onTap: selectionMode.value ? () => toggleSelection(product.id) : () => context.push('/product-form',extra:product),
                         child: ListTile(
                           leading: selectionMode.value 
                             ? Checkbox(value: isSelected, onChanged: (_) => toggleSelection(product.id))
@@ -243,6 +246,7 @@ class ProductListScreen extends HookConsumerWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               IconButton(
+                                tooltip: 'تعديل الصنف',
                                 icon: const Icon(Icons.edit_outlined),
                                 onPressed: () => context.push('/product-form', extra: product),
                               ),

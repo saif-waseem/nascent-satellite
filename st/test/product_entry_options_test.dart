@@ -113,6 +113,12 @@ void main() {
         await tester.pumpAndSettle();
       }
       expect(find.text('XL'), findsOneWidget);
+      await tester.tap(find.byTooltip('تعديل XL'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'XXL');
+      await tester.tap(find.widgetWithText(FilledButton,'حفظ'));
+      await tester.pumpAndSettle();
+      expect(values, ['XXL']);
     },
   );
 }

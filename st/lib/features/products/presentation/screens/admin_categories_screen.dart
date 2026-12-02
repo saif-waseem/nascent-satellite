@@ -35,10 +35,14 @@ class AdminCategoriesScreen extends HookConsumerWidget {
                 ),
               ),
               title: Text(cat.name),
-              trailing: IconButton(
+              onTap: () => _showAddCategoryDialog(context,ref,lang,category:cat),
+              trailing: Row(mainAxisSize:MainAxisSize.min,children:[
+                IconButton(icon:const Icon(Icons.edit_outlined),tooltip:'تعديل التصنيف',
+                  onPressed:()=>_showAddCategoryDialog(context,ref,lang,category:cat)),
+                IconButton(
                 icon: const Icon(Icons.delete_outline, color: Colors.red),
                 onPressed: () => _confirmDelete(context, ref, cat),
-              ),
+              )]),
             );
           },
         ),
@@ -52,10 +56,10 @@ class AdminCategoriesScreen extends HookConsumerWidget {
     );
   }
 
-  void _showAddCategoryDialog(BuildContext context, WidgetRef ref, String lang) {
+  void _showAddCategoryDialog(BuildContext context, WidgetRef ref, String lang, {CategoryModel? category}) {
     showDialog(
       context: context,
-      builder: (ctx) => _AddCategoryDialog(ref: ref),
+      builder: (ctx) => _AddCategoryDialog(category: category),
     );
   }
 
@@ -70,8 +74,14 @@ class AdminCategoriesScreen extends HookConsumerWidget {
           FilledButton(
             onPressed: () async {
               final tenantId = ref.read(currentTenantIdProvider);
-              await ref.read(adminFirestoreServiceProvider).deleteCategory(category.id, tenantId);
-              if (context.mounted) Navigator.pop(ctx);
+              try {
+                await CategoryCatalog.remove(tenantId,category.id);
+                await ref.read(adminFirestoreServiceProvider).deleteCategory(category.id, tenantId);
+                ref.invalidate(adminCategoriesProvider);
+                if (ctx.mounted) Navigator.pop(ctx);
+              } catch(e) {
+                if(ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content:Text('تعذر حذف التصنيف: $e')));
+              }
             },
             style: FilledButton.styleFrom(backgroundColor: Colors.red),
             child: const Text('Delete'),
@@ -83,16 +93,17 @@ class AdminCategoriesScreen extends HookConsumerWidget {
 }
 
 class _AddCategoryDialog extends HookConsumerWidget {
-  final WidgetRef ref;
-  const _AddCategoryDialog({required this.ref});
+  final CategoryModel? category;
+  const _AddCategoryDialog({this.category});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final nameController = useTextEditingController();
-    final iconCode = useState('0xe163'); // Default category icon
+    final nameController = useTextEditingController(text:category?.name);
+    final iconCode = useState(category?.icon ?? '0xe163'); // Default category icon
 
+    final id=useMemoized(()=>category?.id ?? DateTime.now().microsecondsSinceEpoch.toString());
     return AlertDialog(
-      title: const Text('Add New Category'),
+      title: Text(category==null?'إضافة تصنيف':'تعديل التصنيف'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -128,14 +139,18 @@ class _AddCategoryDialog extends HookConsumerWidget {
           onPressed: () async {
             if (nameController.text.isNotEmpty) {
               final tenantId = ref.read(currentTenantIdProvider);
-              await ref.read(adminFirestoreServiceProvider).addCategory(
-                CategoryModel(id: '', name: nameController.text.trim(), icon: iconCode.value),
-                tenantId,
-              );
-              if (context.mounted) Navigator.pop(context);
+              final updated=CategoryModel(id:id,name:nameController.text.trim(),icon:iconCode.value);
+              try {
+                await CategoryCatalog.save(tenantId,updated);
+                await ref.read(adminFirestoreServiceProvider).updateCategory(updated,tenantId);
+                ref.invalidate(adminCategoriesProvider);
+                if(context.mounted) Navigator.pop(context);
+              } catch(e) {
+                if(context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('تعذر حفظ التصنيف: $e')));
+              }
             }
           },
-          child: const Text('Add'),
+          child: const Text('حفظ'),
         ),
       ],
     );

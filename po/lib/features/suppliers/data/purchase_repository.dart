@@ -29,7 +29,7 @@ class PurchaseRepository {
       await _updateLocalStateForPurchase(updatedInvoice);
     }
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
 
     // 3. Sync queue
     await LocalDbService.addToSyncQueue(
@@ -93,7 +93,7 @@ class PurchaseRepository {
 
     final result = cached.take(limit).toList();
 
-    if (tenantId == 'local_default') return result;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return result;
 
     // Background fetch
     _fetchRecentPurchasesRemote(tenantId, limit, supplierId: supplierId);

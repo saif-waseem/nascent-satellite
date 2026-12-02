@@ -36,7 +36,7 @@ Future<TenantModel> verifyPosCode(
     throw const FormatException('هذا الكود مرتبط بأكثر من متجر. أصدر كود كاشير جديدًا.');
   }
   final tenant = TenantModel.fromJson(rows.single);
-  if (tenant.id.isEmpty ||
+  if (tenant.id.isEmpty || tenant.id == 'local_default' ||
       normalizePosCode(tenant.posActivationCode ?? '') != code ||
       (expectedTenant != null && tenant.id != expectedTenant))
     throw const FormatException('الكود لا يخص هذا المتجر');

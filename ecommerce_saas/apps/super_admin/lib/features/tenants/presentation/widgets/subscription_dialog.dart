@@ -15,6 +15,7 @@ class SubscriptionDialog extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final carsTier = useState(tenant.carsTier);
     final selectedTier = useState<String>(tenant.posTier);
     final deviceLimitController = useTextEditingController(text: tenant.posDeviceLimit.toString());
     final graceDaysController = useTextEditingController(text: tenant.posGraceDays.toString());
@@ -44,7 +45,7 @@ class SubscriptionDialog extends HookConsumerWidget {
       if (newTier == null) return;
       selectedTier.value = newTier;
       switch (newTier) {
-        case 'A': // المجانية - جهاز واحد - بدون مزامنة
+        case 'A': // المحلية المدفوعة - جهاز واحد - بدون مزامنة
           deviceLimitController.text = '1';
           lanSync.value = false;
           cloudBackup.value = false;
@@ -127,7 +128,7 @@ class SubscriptionDialog extends HookConsumerWidget {
                         DropdownButton<String>(
                           value: selectedTier.value,
                           items: const [
-                            DropdownMenuItem(value: 'A', child: Text('🥉 Tier A - المجانية (جهاز واحد، Offline)')),
+                            DropdownMenuItem(value: 'A', child: Text('🥉 Tier A - المدفوعة (جهاز واحد، حفظ محلي فقط)')),
                             DropdownMenuItem(value: 'B', child: Text('🥈 Tier B - المحلية (مزامنة LAN)')),
                             DropdownMenuItem(value: 'C', child: Text('🥇 Tier C - السحابية (نسخ سحابي + إكسل)')),
                             DropdownMenuItem(value: 'D', child: Text('💎 Tier D - المؤسسات (فروع ومزامنة لحظية)')),
@@ -173,33 +174,33 @@ class SubscriptionDialog extends HookConsumerWidget {
                       children: [
                         FilterChip(
                           label: const Text('مزامنة LAN'),
-                          selected: lanSync.value,
-                          onSelected: (v) => lanSync.value = v,
+                          selected: selectedTier.value != 'A' && lanSync.value,
+                          onSelected: selectedTier.value == 'A' ? null : (v) => lanSync.value = v,
                         ),
                         FilterChip(
                           label: const Text('نسخ سحابي'),
-                          selected: cloudBackup.value,
-                          onSelected: (v) => cloudBackup.value = v,
+                          selected: selectedTier.value != 'A' && cloudBackup.value,
+                          onSelected: selectedTier.value == 'A' ? null : (v) => cloudBackup.value = v,
                         ),
                         FilterChip(
                           label: const Text('مراقبة عن بعد'),
-                          selected: remoteDash.value,
-                          onSelected: (v) => remoteDash.value = v,
+                          selected: selectedTier.value != 'A' && remoteDash.value,
+                          onSelected: selectedTier.value == 'A' ? null : (v) => remoteDash.value = v,
                         ),
                         FilterChip(
                           label: const Text('استيراد/تصدير إكسل'),
-                          selected: excelEnabled.value,
-                          onSelected: (v) => excelEnabled.value = v,
+                          selected: selectedTier.value != 'A' && excelEnabled.value,
+                          onSelected: selectedTier.value == 'A' ? null : (v) => excelEnabled.value = v,
                         ),
                         FilterChip(
                           label: const Text('فروع متعددة'),
-                          selected: multiBranch.value,
-                          onSelected: (v) => multiBranch.value = v,
+                          selected: selectedTier.value != 'A' && multiBranch.value,
+                          onSelected: selectedTier.value == 'A' ? null : (v) => multiBranch.value = v,
                         ),
                         FilterChip(
                           label: const Text('توليد فيديو بالذكاء الاصطناعي'),
-                          selected: videoGen.value,
-                          onSelected: (v) => videoGen.value = v,
+                          selected: selectedTier.value != 'A' && videoGen.value,
+                          onSelected: selectedTier.value == 'A' ? null : (v) => videoGen.value = v,
                         ),
                       ],
                     ),
@@ -218,12 +219,12 @@ class SubscriptionDialog extends HookConsumerWidget {
                             posTier: selectedTier.value,
                             posDeviceLimit: devLimit,
                             posGraceDays: grace,
-                            posLanSyncEnabled: lanSync.value,
-                            posCloudBackupEnabled: cloudBackup.value,
-                            posRemoteDashEnabled: remoteDash.value,
-                            posExcelEnabled: excelEnabled.value,
-                            posMultiBranchEnabled: multiBranch.value,
-                            posVideoGenEnabled: videoGen.value,
+                            posLanSyncEnabled: selectedTier.value != 'A' && lanSync.value,
+                            posCloudBackupEnabled: selectedTier.value != 'A' && cloudBackup.value,
+                            posRemoteDashEnabled: selectedTier.value != 'A' && remoteDash.value,
+                            posExcelEnabled: selectedTier.value != 'A' && excelEnabled.value,
+                            posMultiBranchEnabled: selectedTier.value != 'A' && multiBranch.value,
+                            posVideoGenEnabled: selectedTier.value != 'A' && videoGen.value,
                           );
 
                           await ref.read(superAdminFirestoreServiceProvider).updateTenant(updated);
@@ -427,6 +428,18 @@ class SubscriptionDialog extends HookConsumerWidget {
               const SizedBox(height: 16),
               const Divider(),
 
+              DropdownButtonFormField<String>(
+                isExpanded: true,
+                decoration:const InputDecoration(labelText:'باقة عقود السيارات'),
+                value:['A','B','C','D'].contains(carsTier.value)?carsTier.value:'A',
+                items:const [
+                  DropdownMenuItem(value:'A',child:Text('A — مدفوعة، حفظ محلي فقط')),
+                  DropdownMenuItem(value:'B',child:Text('B')),
+                  DropdownMenuItem(value:'C',child:Text('C')),
+                  DropdownMenuItem(value:'D',child:Text('D')),
+                ],
+                onChanged:(value){if(value!=null) carsTier.value=value;},
+              ),
               // ==================== 5. قسم نظام السيارات (Cars) ====================
               _SectionHeader(
                 icon: Icons.directions_car_rounded,
@@ -454,11 +467,19 @@ class SubscriptionDialog extends HookConsumerWidget {
                   const SizedBox(width: 8),
                   ElevatedButton(
                     onPressed: () async {
-                      final days = int.tryParse(carsDaysController.text) ?? 365;
+                      final days = int.tryParse(carsDaysController.text);
+                      if (days == null || days <= 0) {
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أدخل عدد أيام أكبر من صفر')));
+                        return;
+                      }
+                      try {
                       await ref
                           .read(superAdminFirestoreServiceProvider)
-                          .activateCarsModule(tenant.id, carsCodeController.text.trim(), days);
+                          .activateCarsModule(tenant.id, carsCodeController.text.trim(), days, tier:carsTier.value);
                       if (context.mounted) Navigator.pop(context);
+                      } catch (error) {
+                        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذّر إصدار كود السيارات: $error')));
+                      }
                     },
                     child: Text(AppStrings.get('activate', lang)),
                   ),
@@ -493,10 +514,7 @@ class _SectionHeader extends StatelessWidget {
         children: [
           Icon(icon, size: 20, color: color),
           const SizedBox(width: 6),
-          Text(
-            title,
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: color),
-          ),
+          Expanded(child: Text(title, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: color))),
         ],
       ),
     );

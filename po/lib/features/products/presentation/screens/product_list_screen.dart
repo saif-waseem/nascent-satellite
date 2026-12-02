@@ -118,9 +118,9 @@ class ProductListScreen extends HookConsumerWidget {
       return RefreshIndicator(
         onRefresh: () async {
           if (searchQuery.isEmpty) {
-            ref.read(pagedGeneralProductsProvider.notifier).loadInitial();
+            await ref.read(pagedGeneralProductsProvider.notifier).loadInitial();
           } else {
-            ref.invalidate(filteredProductsProvider);
+            await ref.refresh(filteredProductsProvider.future);
           }
         },
         child: ListView.builder(

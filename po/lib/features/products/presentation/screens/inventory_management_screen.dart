@@ -1,5 +1,6 @@
 import 'package:shared_models/src/widgets/stock_record_screen.dart';
 import '../../../../core/services/cashier_stock_service.dart';
+import '../../../../core/services/local_db_service.dart';
 import 'package:shared_models/src/widgets/inventory_balance_list.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -357,17 +358,24 @@ class InventoryManagementScreen extends HookConsumerWidget {
           onOpenRecord: (p) async {
             final tenant = ref.read(tenantProvider).value;
             if (!(tenant?.isPosCloudAllowed ?? false)) {
-              showTierLockedMessage(
-                context,
-                tenant: tenant,
-                featureName: 'سجل المخزون السحابي',
-                minimumTier: 'C',
-              );
+              final sales = LocalDbService.getBox<SalesInvoiceModel>('sales').values.where((invoice) =>
+                invoice.tenantId == tenantId && invoice.items.any((line) => line.productId == p.id)).toList()
+                ..sort((a,b)=>b.date.compareTo(a.date));
+              await Navigator.push(context, MaterialPageRoute(builder:(_) => Scaffold(
+                appBar:AppBar(title:Text('حركة المبيعات • ${p.name}')),
+                body:sales.isEmpty ? const Center(child:Text('لا توجد مبيعات أو مرتجعات مسجلة لهذا الصنف على الجهاز'))
+                  :ListView.builder(itemCount:sales.length,itemBuilder:(_,i){
+                    final invoice=sales[i];
+                    final qty=invoice.items.where((line)=>line.productId==p.id).fold<int>(0,(sum,line)=>sum+line.quantity);
+                    return ListTile(title:Text('${invoice.isReturned ? "إرجاع" : "بيع"} $qty • وصل ${invoice.receiptNumber}'),
+                      subtitle:Text([DateFormat('yyyy/MM/dd HH:mm').format(invoice.date.toLocal()),
+                       if(invoice.addedBy?.isNotEmpty==true) invoice.addedBy!].join(' • ')));
+                }))));
               return;
             }
             final service = ref.read(cashierStockProvider);
             await Navigator.push(context, MaterialPageRoute(builder: (_) => StockRecordScreen(
-              product: p, url: service.url, publishableKey: service.publishableKey, allowCount: canCount,
+              staffName: ref.read(currentStaffProvider)?.name, product: p, url: service.url, publishableKey: service.publishableKey, allowCount: canCount,
               readDeviceKey: () => service.deviceKey(tenantId))));
             if(context.mounted) ref.invalidate(pagedInventoryProductsProvider);
           },

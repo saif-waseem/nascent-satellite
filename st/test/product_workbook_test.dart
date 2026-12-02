@@ -65,6 +65,65 @@ void main() {
       expect(list.last.stockQuantity, 8);
     },
   );
+  test('round trip preserves separate lots on one shelf', () {
+    final lots = [
+      for (var i = 1; i <= 2; i++)
+        ProductStorageLocation(
+          warehouseName: 'A',
+          shelf: '1',
+          quantity: 4,
+          batchNumber: 'lot-$i',
+          receivedAt: DateTime(2026, i),
+          expiryDate: DateTime(2027, i),
+        ),
+    ];
+    final item = advanced.copyWith(
+      variants: [advanced.variants.single.copyWith(storageLocations: lots)],
+    );
+    final result = ProductWorkbook.parse(
+      ProductWorkbook.export([item]),
+      'lots.xlsx',
+      'test',
+      [item],
+    );
+    expect(result.single.variants.single.storageLocations, lots);
+  });
+
+  test('reimport preserves unallocated stock and previews changed fields', () {
+    final item = advanced.copyWith(
+      stockQuantity: 17,
+      variants: [advanced.variants.single.copyWith(stock: 15)],
+    );
+    final result = ProductWorkbook.parse(
+      ProductWorkbook.export([item]),
+      'file.xlsx',
+      'test',
+      [item],
+    ).single;
+    expect(result, item);
+    final changes = productImportDifferences(
+      item,
+      item.copyWith(stockQuantity: 18, price: 90),
+    );
+    expect(changes.any((s) => s.contains('17') && s.contains('18')), isTrue);
+    expect(changes.any((s) => s.contains('120') && s.contains('90')), isTrue);
+  });
+  test(
+    'changing one location updates total while preserving unallocated stock',
+    () {
+      final item = advanced.copyWith(stockQuantity: 10);
+      final csv =
+          'ID,Name,Price,Warehouse Name,Warehouse Quantity,Total Stock\nq,shirt,90,A,6,10\nq,shirt,90,B,5,10';
+      final changed = ProductWorkbook.parse(
+        Uint8List.fromList(utf8.encode(csv)),
+        'file.csv',
+        'test',
+        [item],
+      ).single;
+      expect(changed.stockQuantity, 13);
+    },
+  );
+
   List<ProductModel> parse(String s) => ProductWorkbook.parse(
     Uint8List.fromList(utf8.encode(s)),
     'file.csv',

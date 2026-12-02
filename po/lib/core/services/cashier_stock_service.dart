@@ -69,6 +69,8 @@ class CashierStockService {
               ]),
             ),
             'product': e.key,
+            'receipt':invoice.receiptNumber,
+            if (invoice.addedBy != null) 'staff':invoice.addedBy,
             'delta': invoice.isReturned ? e.value : -e.value,
           },
     ];

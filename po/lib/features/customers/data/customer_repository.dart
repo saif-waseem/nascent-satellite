@@ -19,7 +19,7 @@ class CustomerRepository {
     final cached = _customerBox.values.where((c) => c.tenantId == tenantId).toList()
       ..sort((a, b) => a.name.compareTo(b.name));
     
-    if (tenantId == 'local_default') return cached;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return cached;
 
     // Background fetch
     _fetchCustomersRemote(tenantId);
@@ -81,7 +81,7 @@ class CustomerRepository {
     
     await _customerBox.put(id, finalCustomer);
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
 
     await LocalDbService.addToSyncQueue(
       collectionPath: 'customers/$id', 
@@ -93,7 +93,7 @@ class CustomerRepository {
   Future<void> updateCustomer(String tenantId, CustomerModel customer) async {
     await _customerBox.put(customer.id, customer);
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
 
     await LocalDbService.addToSyncQueue(
       collectionPath: 'customers/${customer.id}', 
@@ -109,7 +109,7 @@ class CustomerRepository {
     final updated = customer.copyWith(loyaltyPoints: newPoints);
     await _customerBox.put(customerId, updated);
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
 
     final collection = customerId.startsWith('user_') ? 'users' : 'customers';
     final docId = customerId.startsWith('user_') ? customerId.replaceFirst('user_', '') : customerId;
@@ -128,7 +128,7 @@ class CustomerRepository {
   Future<void> deleteCustomer(String tenantId, String customerId) async {
     await _customerBox.delete(customerId);
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
 
     await LocalDbService.addToSyncQueue(
       collectionPath: 'customers/$customerId', 

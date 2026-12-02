@@ -67,7 +67,7 @@ void main() {
       expect(tierD.isPosMultiBranchAllowed, isTrue);
     });
 
-    test('Subscription expired beyond grace days automatically downgrades to Tier A', () {
+    test('Expired subscription keeps its assigned tier without granting paid features', () {
       final expired = TenantModel(
         id: 't-exp',
         name: 'Expired Store',
@@ -83,8 +83,7 @@ void main() {
       );
 
       expect(expired.isPosSubscriptionExpiredBeyondGrace, isTrue);
-      expect(expired.effectivePosTier, 'A');
-      expect(expired.effectivePosDeviceLimit, 1);
+      expect(expired.effectivePosTier, 'D');
       expect(expired.isPosCloudAllowed, isFalse);
       expect(expired.isPosExcelAllowed, isFalse);
       expect(expired.isPosMultiBranchAllowed, isFalse);

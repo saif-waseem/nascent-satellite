@@ -47,32 +47,12 @@ class CarsSupabaseService {
 
     try {
       // Check cars_activation_code first
-      var response = await c
+      final response = await c
           .from('tenants')
           .select()
           .eq('cars_activation_code', code)
           .limit(1)
           .maybeSingle();
-
-      // Fallback: check activation_code
-      if (response == null) {
-        response = await c
-            .from('tenants')
-            .select()
-            .eq('activation_code', code)
-            .limit(1)
-            .maybeSingle();
-      }
-
-      // Fallback: check tenant ID
-      if (response == null) {
-        response = await c
-            .from('tenants')
-            .select()
-            .eq('id', code)
-            .limit(1)
-            .maybeSingle();
-      }
 
       if (response == null) return null;
       return TenantModel.fromJson(response);

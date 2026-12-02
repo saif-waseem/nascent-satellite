@@ -22,7 +22,7 @@ class _OnlineOrdersListenerWrapperState extends ConsumerState<OnlineOrdersListen
   Widget build(BuildContext context) {
     final tenantId = ref.watch(tenantIdProvider);
     
-    if (tenantId.isNotEmpty) {
+    if (tenantId.isNotEmpty && ref.watch(tenantProvider).value?.isPosCloudAllowed == true) {
       ref.listen<AsyncValue<List<Map<String, dynamic>>>>(
         _ordersProvider(tenantId),
         (previous, next) {

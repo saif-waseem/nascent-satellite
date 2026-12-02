@@ -141,6 +141,9 @@ void main() {
     await tenantBox.put('tenant_1', TenantModel(
       id: 'tenant_1',
       name: 'Test Tenant',
+      posTier: 'C',
+      isPosEnabled: true,
+      posExpiryDate: DateTime.now().add(const Duration(days:10)),
       adminIds: const ['admin_1'],
       createdAt: DateTime.now(),
     ));
@@ -178,7 +181,7 @@ void main() {
     );
 
     // Act
-    await salesRepository.saveInvoice('tenant_1', newInvoice);
+    expect(await salesRepository.saveInvoice('tenant_1', newInvoice), contains('تنتظر المزامنة'));
 
     // Assert: Local Sales Box
     final salesBox = Hive.box<SalesInvoiceModel>('sales');

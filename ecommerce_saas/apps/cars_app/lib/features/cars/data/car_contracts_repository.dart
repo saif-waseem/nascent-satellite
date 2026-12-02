@@ -1,3 +1,5 @@
+import 'dart:async';
+import '../../../../core/providers/tenant_provider.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_models/shared_models.dart';
@@ -10,8 +12,15 @@ final carsSupabaseServiceProvider = Provider((ref) => CarsSupabaseService());
 
 final carContractsRepositoryProvider = Provider((ref) => CarContractsRepository(ref));
 
-final carContractsStreamProvider = StreamProvider.family<List<CarContractModel>, String>((ref, tenantId) {
+final carContractsStreamProvider = StreamProvider.autoDispose.family<List<CarContractModel>, String>((ref, tenantId) {
   final repo = ref.watch(carContractsRepositoryProvider);
+  final tenant=ref.watch(tenantProvider).value;
+  if(tenant==null || tenant.id!=tenantId || !tenant.hasActiveCarsSubscription) return Stream.value([]);
+  if (tenant.effectiveCarsTier != 'A') {
+    repo._syncFromSupabase(tenantId);
+    final subscription=repo._syncFromFirestore(tenantId);
+    ref.onDispose(()=>subscription?.cancel());
+  }
   return repo.watchContracts(tenantId);
 });
 
@@ -22,17 +31,18 @@ class CarContractsRepository {
   Box<CarContractModel> get _box => LocalDbService.getBox<CarContractModel>('car_contracts');
   CarsSupabaseService get _supabase => _ref.read(carsSupabaseServiceProvider);
 
+  TenantModel _licensed(String id) {
+    final shop=LocalDbService.getBox<TenantModel>('tenants').get(id);
+    if(shop==null || !shop.hasActiveCarsSubscription) throw StateError('يتطلب اشتراك عقود سيارات فعّال');
+    return shop;
+  }
+
   Stream<List<CarContractModel>> watchContracts(String tenantId) async* {
+    _licensed(tenantId);
     // 1. Instant local display (0ms load time - Offline first)
     yield getLocalContracts(tenantId);
 
-    // 2. Background sync from Supabase SQL table (New Architecture)
-    if (tenantId.isNotEmpty && tenantId != 'local_default') {
-      _syncFromSupabase(tenantId);
-      _syncFromFirestore(tenantId);
-    }
-
-    // 3. Emit on any local database change
+    // Emit on any local database change
     await for (final _ in _box.watch()) {
       yield getLocalContracts(tenantId);
     }
@@ -51,9 +61,9 @@ class CarContractsRepository {
     }
   }
 
-  void _syncFromFirestore(String tenantId) {
+  StreamSubscription<QuerySnapshot<Map<String,dynamic>>>? _syncFromFirestore(String tenantId) {
     try {
-      FirebaseFirestore.instance
+      return FirebaseFirestore.instance
           .collection('tenants')
           .doc(tenantId)
           .collection('car_contracts')
@@ -71,10 +81,11 @@ class CarContractsRepository {
 
   /// Save contract locally first, then sync to cloud
   Future<void> saveContract(String tenantId, CarContractModel contract) async {
+    final shop = _licensed(tenantId);
     // 1. Local first
     await _box.put(contract.id, contract);
 
-    if (tenantId.isEmpty || tenantId == 'local_default') return;
+    if (shop.effectiveCarsTier == 'A') return;
 
     // 2. Sync to Supabase SQL Database (New Architecture)
     try {
@@ -98,6 +109,8 @@ class CarContractsRepository {
 
   /// Bulk save contracts (used in Excel import)
   Future<int> batchSaveContracts(String tenantId, List<CarContractModel> contracts) async {
+    final shop = _licensed(tenantId);
+    if (!shop.isCarsExcelAllowed) throw StateError('الاستيراد غير متاح في هذه الباقة');
     if (contracts.isEmpty) return 0;
 
     // Save locally
@@ -105,7 +118,7 @@ class CarContractsRepository {
       await _box.put(c.id, c);
     }
 
-    if (tenantId.isNotEmpty && tenantId != 'local_default') {
+    if (shop.effectiveCarsTier != 'A') {
       // Sync to Supabase
       try {
         await _supabase.batchUpsertContracts(contracts);
@@ -135,9 +148,10 @@ class CarContractsRepository {
 
   /// Delete contract
   Future<void> deleteContract(String tenantId, String contractId) async {
+    final shop = _licensed(tenantId);
     await _box.delete(contractId);
 
-    if (tenantId.isEmpty || tenantId == 'local_default') return;
+    if (shop.effectiveCarsTier == 'A') return;
 
     // Supabase
     try {

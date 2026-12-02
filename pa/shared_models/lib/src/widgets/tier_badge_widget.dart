@@ -96,7 +96,7 @@ class TierBadgeWidget extends StatelessWidget {
         return 'الباقة B • شبكة محلية';
       case 'A':
       default:
-        return 'الباقة A • محلية';
+        return 'الباقة A • اشتراك محلي مدفوع';
     }
   }
 

@@ -75,6 +75,7 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
       }
     });
     _init();
+    if (canSync) scheduleMicrotask(() { if (ref.mounted && _canCloudSync) syncPending(); });
 
     return SyncStatus(
       syncState: canSync ? SyncState.synced : SyncState.localOnly,
@@ -136,7 +137,7 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
       _updateSyncState();
       return;
     }
-    if (!state.isOnline || state.pendingWritesCount == 0) return;
+    if (!state.isOnline || LocalDbService.getBox<SyncQueueItem>('sync_queue').isEmpty) return;
     if (_running) {
       _needsAnotherPass = true;
       return;
@@ -166,7 +167,8 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
             await item.save();
           }catch(e){
             debugPrint('Supabase sync warning for ${item.collectionPath}: $e');
-            // Proceed to Firestore backup to ensure products are never lost
+            state = state.copyWith(syncState: SyncState.error);
+            return; // Retry this operation before sending dependent edits to backup.
           }
         }
         if (!await ref.read(authRestServiceProvider.notifier).ensureSession()) return;

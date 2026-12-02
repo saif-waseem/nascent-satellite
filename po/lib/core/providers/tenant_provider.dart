@@ -14,7 +14,8 @@ class TenantIdNotifier extends Notifier<String> {
   @override
   String build() {
     final prefs = ref.watch(sharedPreferencesProvider);
-    return prefs.getString('tenant_id') ?? '';
+    final id = prefs.getString('tenant_id') ?? '';
+    return id == 'local_default' ? '' : id;
   }
 
   Future<void> setTenantId(String id) async {
@@ -34,20 +35,9 @@ final tenantIdProvider = NotifierProvider<TenantIdNotifier, String>(TenantIdNoti
 
 final tenantProvider = FutureProvider<TenantModel?>((ref) async {
   final tenantId = ref.watch(tenantIdProvider);
-  if (tenantId.isEmpty) return null;
-  if (tenantId == 'local_default') {
-    return TenantModel(
-      id: 'local_default',
-      name: 'العمل المحلي (بدون سيرفر)',
-      adminIds: const [],
-      description: 'وضع العمل المحلي',
-      createdAt: DateTime(2026),
-      isActive: true,
-      isPosEnabled: true,
-      isStoreEnabled: true,
-    );
-  }
+  if (tenantId.isEmpty || tenantId == 'local_default') return null;
 
+  final restService = ref.watch(firestoreRestServiceProvider);
   // Local first
   final box = LocalDbService.getBox<TenantModel>('tenants');
   final localTenant = box.get(tenantId);
@@ -59,7 +49,6 @@ final tenantProvider = FutureProvider<TenantModel?>((ref) async {
   }
 
   // If not local, must fetch from network
-  final restService = ref.watch(firestoreRestServiceProvider);
   try {
     final data = await restService.getDocument('tenants/$tenantId');
     if (data == null) return null;
@@ -79,6 +68,7 @@ Future<void> _updateTenantFromNetwork(Ref ref, String tenantId, Box<TenantModel>
     final data = await restService.getDocument('tenants/$tenantId');
     if (data != null) {
       final t = TenantModel.fromJson(data);
+      if (!ref.mounted) return;
       await box.put(t.id, t);
       if (local != t && ref.mounted) {
         ref.invalidate(tenantProvider);

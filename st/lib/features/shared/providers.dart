@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -127,12 +128,18 @@ final tenantProvider = StreamProvider<TenantModel?>((ref) {
 });
 
 // --- Products (Cache-First -> Supabase SQL Primary -> Firestore Fallback) ---
-final adminProductsProvider = StreamProvider<List<ProductModel>>((ref) async* {
+final adminProductsProvider = StreamProvider.autoDispose<List<ProductModel>>((ref) async* {
   final cache = ref.watch(localCacheServiceProvider);
   final supabase = ref.watch(adminSupabaseServiceProvider);
   final firestore = ref.watch(adminFirestoreServiceProvider);
   final tenantId = ref.watch(currentTenantIdProvider);
   
+  Timer? refresh;
+  ref.onDispose(() => refresh?.cancel());
+  void scheduleRefresh() {
+    refresh?.cancel();
+    if (ref.mounted) refresh = Timer(const Duration(seconds:20),ref.invalidateSelf);
+  }
   // 1. Yield cached data immediately (instant zero-latency display)
   final cached = cache.getCachedProducts().where((p)=>p.tenantId==tenantId && !p.isArchived).toList();
   if (cached.isNotEmpty) {
@@ -143,7 +150,8 @@ final adminProductsProvider = StreamProvider<List<ProductModel>>((ref) async* {
   if (tenantId.isNotEmpty) {
     try {
       await for (final products in supabase.getProductsStream(tenantId)) {
-        await cache.saveProducts(products);
+        await cache.replaceProducts(tenantId,products);
+        scheduleRefresh();
         yield products;
       }
     } catch (_) {
@@ -176,31 +184,15 @@ final customerListProvider = StreamProvider<List<UserModel>>((ref) {
 
 // --- Categories (Cache-First -> Supabase SQL Primary -> Firestore Fallback) ---
 final adminCategoriesProvider = StreamProvider<List<CategoryModel>>((ref) async* {
-  final cache = ref.watch(localCacheServiceProvider);
-  final supabase = ref.watch(adminSupabaseServiceProvider);
   final firestore = ref.watch(adminFirestoreServiceProvider);
-  final tenantId = ref.watch(currentTenantIdProvider);
-
-  // 1. Yield cached data
-  final cached = cache.getCachedCategories();
-  if (cached.isNotEmpty) {
-    yield cached;
-  }
-
-  // 2. Stream from Supabase SQL
-  if (tenantId.isNotEmpty) {
-    try {
-      await for (final categories in supabase.getCategoriesStream(tenantId)) {
-        await cache.saveCategories(categories);
-        yield categories;
-      }
-    } catch (_) {
-      // Fallback to Firestore
-      await for (final categories in firestore.getCategories(tenantId)) {
-        await cache.saveCategories(categories);
-        yield categories;
-      }
-    }
+  final tenant = ref.watch(currentTenantIdProvider);
+  if (tenant.isEmpty) { yield []; return; }
+  List<CategoryModel> primary = [];
+  try { primary = await CategoryCatalog.read(tenant); } catch (_) {}
+  if (primary.isNotEmpty) yield primary;
+  await for (final legacy in firestore.getCategories(tenant)) {
+    try { primary = await CategoryCatalog.read(tenant); } catch (_) {}
+    yield CategoryCatalog.merge(primary, legacy);
   }
 });
 

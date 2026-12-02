@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/providers/permissions_provider.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:shared_models/shared_models.dart' as sm;
@@ -106,6 +107,7 @@ class ReturnExchangeScreen extends HookConsumerWidget {
         await ref.read(salesRepositoryProvider).processReturnAndExchange(
           tenantId: tenantId,
           originalInvoice: searchedInvoice.value!,
+          staffName: ref.read(currentStaffProvider)?.name, staffId:ref.read(currentStaffProvider)?.id,
           returnedItems: returnedItemsList,
           exchangeItems: exchangeItems.value,
           totalReturnAmount: totalReturnAmount,

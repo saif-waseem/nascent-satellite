@@ -145,7 +145,7 @@ class ProfileScreen extends HookConsumerWidget {
                      name: storeNameController.text.trim(),
                      description: descriptionController.text.trim(),
                    );
-                   await ref.read(adminFirestoreServiceProvider).updateTenant(updated);
+                   await ref.read(adminFirestoreServiceProvider).updateTenant(tenant, updated);
                    if (context.mounted) {
                      ScaffoldMessenger.of(context).showSnackBar(
                        SnackBar(content: Text(AppStrings.get('success_msg', lang)))

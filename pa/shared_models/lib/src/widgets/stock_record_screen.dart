@@ -9,12 +9,14 @@ class StockRecordScreen extends StatefulWidget {
   final String url, publishableKey;
   final Future<String?> Function()? readDeviceKey;
   final bool allowCount;
+  final String? staffName;
   const StockRecordScreen({
     super.key,
     required this.product,
     required this.url,
     required this.publishableKey,
     this.readDeviceKey,
+    this.staffName,
     required this.allowCount,
   });
   @override
@@ -105,7 +107,7 @@ class _StockRecordState extends State<StockRecordScreen> {
       'p_operation': operation,
       'p_expected': expected,
       'p_counted': counted,
-      'p_reason': reason.text.trim(),
+      'p_reason': [reason.text.trim(), if(widget.staffName?.isNotEmpty == true) widget.staffName!].join(' • '),
     });
     if (!mounted) return;
     changed = true;
@@ -161,7 +163,7 @@ class _StockRecordState extends State<StockRecordScreen> {
             TextField(
               enabled: !busy,
               controller: reason,
-              maxLength: 250,
+              maxLength: (250 - (widget.staffName?.isNotEmpty == true ? widget.staffName!.length + 3 : 0)).clamp(1,250),
               onChanged: (_) => operation = const Uuid().v4(),
               decoration: const InputDecoration(
                 labelText: 'سبب الجرد أو التسوية',

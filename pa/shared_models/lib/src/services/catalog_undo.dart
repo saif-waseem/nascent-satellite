@@ -12,6 +12,20 @@ class CatalogUndo {
   String _prefix(String tenant) =>
       'catalog_undo/$app/${Uri.encodeComponent(tenant)}/';
 
+  static bool sameValue(dynamic a, dynamic b) {
+    if (a is Map && b is Map)
+      return a.length == b.length &&
+          a.keys.every((k) => b.containsKey(k) && sameValue(a[k], b[k]));
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!sameValue(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    return a == b;
+  }
+
   Future<void> record(
     String tenant,
     ProductModel? previous,
@@ -25,8 +39,7 @@ class CatalogUndo {
           (key) =>
               key != 'id' &&
               key != 'tenant_id' &&
-              (before == null ||
-                  jsonEncode(before[key]) != jsonEncode(after[key])),
+              (before == null || !sameValue(before[key], after[key])),
         )
         .toList();
     if (fields.isEmpty) return;
@@ -52,9 +65,9 @@ class CatalogUndo {
   ) {
     final expected = entry['expected'] as Map;
     for (final k in expected.keys) {
-      if (jsonEncode(current[k]) != jsonEncode(expected[k])) {
+      if (!sameValue(current[k], expected[k])) {
         throw StateError(
-          'تغيّرت بيانات «${entry['name']}» بعد الحفظ. راجعها قبل التراجع.',
+          'تغيّرت بيانات «${entry['name']}» بعد الحفظ (الحقل: $k). راجعها قبل التراجع.',
         );
       }
     }
@@ -119,7 +132,12 @@ class CatalogUndo {
       );
     } catch (e) {
       messenger.showSnackBar(
-        SnackBar(content: Text('تم التراجع عن $done. تعذّر إكمال التراجع: $e')),
+        SnackBar(
+          content: Text(
+            (done == 0 ? 'لم يُنفذ التراجع. ' : 'تم التراجع عن $done تعديل. ') +
+                (e is StateError ? e.message : e.toString()),
+          ),
+        ),
       );
     }
   }

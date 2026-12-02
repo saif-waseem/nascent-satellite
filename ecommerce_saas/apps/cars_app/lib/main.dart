@@ -24,7 +24,9 @@ void main() async {
       options: DefaultFirebaseOptions.currentPlatform,
     );
     // Anonymous sign-in for Firestore security rules
-    await FirebaseAuth.instance.signInAnonymously();
+    if (FirebaseAuth.instance.currentUser == null) {
+      await FirebaseAuth.instance.signInAnonymously().timeout(const Duration(seconds: 5));
+    }
   } catch (e) {
     debugPrint('Firebase init warning: $e');
   }
@@ -62,7 +64,7 @@ class AppRoot extends HookConsumerWidget {
 
     return tenantAsync.when(
       data: (tenant) {
-        if (tenant == null || !tenant.isCarsEnabled) {
+        if (tenant == null || !tenant.hasActiveCarsSubscription) {
           return const ActivationScreen();
         }
         return const CarsDashboardScreen();

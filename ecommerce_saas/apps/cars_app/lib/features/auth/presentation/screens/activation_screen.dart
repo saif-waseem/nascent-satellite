@@ -3,13 +3,11 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_models/shared_models.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../../../core/providers/tenant_provider.dart';
 import '../../../../core/services/local_db_service.dart';
 import '../../../../core/services/cars_supabase_service.dart';
 import '../../../../core/theme/app_theme.dart';
-import '../../../../features/cars/presentation/screens/cars_dashboard_screen.dart';
 
 class ActivationScreen extends HookConsumerWidget {
   const ActivationScreen({super.key});
@@ -21,16 +19,9 @@ class ActivationScreen extends HookConsumerWidget {
 
     Future<void> activateWithTenant(TenantModel tenant) async {
       await LocalDbService.getBox<TenantModel>('tenants').put(tenant.id, tenant);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('tenant_id', tenant.id);
-      ref.read(tenantIdProvider.notifier).setTenantId(tenant.id);
-
-      if (context.mounted) {
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (_) => const CarsDashboardScreen()),
-        );
-      }
+      if (!context.mounted) return;
+      await ref.read(tenantIdProvider.notifier).setTenantId(tenant.id);
+      if (context.mounted) ref.invalidate(tenantProvider);
     }
 
     Future<void> activate() async {
@@ -44,15 +35,11 @@ class ActivationScreen extends HookConsumerWidget {
         final supabaseTenant = await supabaseService.findTenantByActivationCode(code);
 
         if (supabaseTenant != null) {
-          if (!supabaseTenant.isCarsEnabled && supabaseTenant.posTier == 'A') {
-            // Auto-enable for Tier A / Offline
-            final activeTenant = supabaseTenant.copyWith(isCarsEnabled: true);
-            await activateWithTenant(activeTenant);
-            return;
-          } else if (supabaseTenant.isCarsEnabled) {
-            await activateWithTenant(supabaseTenant);
-            return;
+          if (!supabaseTenant.hasActiveCarsSubscription || supabaseTenant.carsActivationCode != code) {
+            throw const FormatException('اشتراك عقود السيارات غير فعّال أو انتهت صلاحيته');
           }
+          await activateWithTenant(supabaseTenant);
+          return;
         }
 
         // 2. Fallback: Firebase Firestore SDK
@@ -65,38 +52,20 @@ class ActivationScreen extends HookConsumerWidget {
 
           if (query.docs.isNotEmpty) {
             final doc = query.docs.first;
-            final tenantData = {'id': doc.id, ...doc.data()};
+            final tenantData = {...doc.data().map((k,v)=>MapEntry(k,v is Timestamp?v.toDate():v)), 'id':doc.id};
             final tenant = TenantModel.fromJson(tenantData);
 
-            if (tenant.isCarsEnabled) {
+            if (tenant.hasActiveCarsSubscription && tenant.carsActivationCode == code) {
               await activateWithTenant(tenant);
               return;
             }
           }
         } catch (_) {}
 
-        // 3. Fallback: Check if local demo or direct tenant ID match
-        if (code == 'demo' || code == 'free' || code == 'mahmodcar') {
-          final demoTenant = TenantModel(
-            id: code == 'demo' ? 'local_default' : code,
-            name: code == 'mahmodcar' ? 'معرض محمود للسيارات' : 'معرض السيارات التجريبي',
-            adminIds: const ['admin'],
-            isActive: true,
-            isCarsEnabled: true,
-            createdAt: DateTime.now(),
-            posTier: 'C',
-            carsTier: 'C',
-            posExcelEnabled: true,
-            carsExcelEnabled: true,
-          );
-          await activateWithTenant(demoTenant);
-          return;
-        }
-
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('كود التفعيل غير صحيح أو الاشتراك غير مفعل'),
+              content: Text('كود التفعيل غير صحيح أو اشتراك المعرض غير فعّال'),
               backgroundColor: Colors.red,
             ),
           );
@@ -112,21 +81,6 @@ class ActivationScreen extends HookConsumerWidget {
       }
     }
 
-    Future<void> startFreeOffline() async {
-      final offlineTenant = TenantModel(
-        id: 'local_default',
-        name: 'معرض السيارات (محلي)',
-        adminIds: const ['admin'],
-        isActive: true,
-        isCarsEnabled: true,
-        createdAt: DateTime.now(),
-        posTier: 'A',
-        carsTier: 'A',
-        posExcelEnabled: true,
-        carsExcelEnabled: true,
-      );
-      await activateWithTenant(offlineTenant);
-    }
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -177,7 +131,7 @@ class ActivationScreen extends HookConsumerWidget {
                     controller: codeController,
                     style: GoogleFonts.cairo(fontSize: 15),
                     decoration: InputDecoration(
-                      labelText: 'كود تفعيل المعرض أو المعرّف',
+                      labelText: 'كود تفعيل عقود السيارات',
                       labelStyle: GoogleFonts.cairo(color: AppColors.lapis),
                       prefixIcon: const Icon(Icons.vpn_key, color: AppColors.gold),
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
@@ -214,14 +168,7 @@ class ActivationScreen extends HookConsumerWidget {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  TextButton.icon(
-                    onPressed: startFreeOffline,
-                    icon: const Icon(Icons.offline_pin, size: 18, color: AppColors.terracotta),
-                    label: Text(
-                      'الدخول بالباقة المجانية (بدون إنترنت - Tier A)',
-                      style: GoogleFonts.cairo(fontSize: 13, color: AppColors.terracotta, fontWeight: FontWeight.w600),
-                    ),
-                  ),
+                  const Text('الباقة A اشتراك مدفوع لحفظ العقود محلياً.'),
                 ],
               ),
             ),

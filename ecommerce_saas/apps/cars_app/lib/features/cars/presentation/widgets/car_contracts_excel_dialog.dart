@@ -18,6 +18,10 @@ class CarContractsExcelDialog extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tenantId = ref.watch(tenantIdProvider);
+    if(ref.watch(tenantProvider).value?.isCarsExcelAllowed != true) {
+      return AlertDialog(title:const Text('إكسل غير متاح في هذه الباقة'),actions:[
+        TextButton(onPressed:()=>Navigator.pop(context),child:const Text('إغلاق'))]);
+    }
 
     return Directionality(
       textDirection: TextDirection.rtl,

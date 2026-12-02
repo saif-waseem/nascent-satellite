@@ -58,6 +58,24 @@ class _ProductOptionValuesState extends State<ProductOptionValues> {
     input.clear();
   }
 
+  Future<void> rename(String current) async {
+    var draft = current;
+    final value = await showDialog<String>(context:context,builder:(ctx) => AlertDialog(
+      title:Text('تعديل ' + widget.label),
+      content:TextFormField(initialValue:current,autofocus:true,onChanged:(s)=>draft=s),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,draft.trim()),child:const Text('حفظ')),
+      ],
+    ));
+    if (!mounted || value == null || value == current) return;
+    if (entryValues([value]).isEmpty || widget.values.contains(value)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('اختر اسماً صالحاً وغير مكرر')));
+      return;
+    }
+    widget.onChange([for (final item in widget.values) item == current ? value : item]);
+  }
+
   @override
   void dispose() {
     input.dispose();
@@ -94,6 +112,9 @@ class _ProductOptionValuesState extends State<ProductOptionValues> {
           children: [
             for (final v in widget.values)
               InputChip(
+                avatar:const Icon(Icons.edit_outlined,size:16),
+                tooltip:'تعديل $v',
+                onPressed:()=>rename(v),
                 label: Text(v),
                 onDeleted: () => widget.onChange(
                   widget.values.where((x) => x != v).toList(),
@@ -608,6 +629,16 @@ void changeEntryOption(
 }) {
   final option = isColor ? colors : sizes;
   final removed = option.value.where((v) => !next.contains(v)).toSet();
+  final added = next.where((value)=>!option.value.contains(value)).toList();
+  if (next.length == option.value.length && removed.length == 1 && added.length == 1) {
+    final old = removed.single, replacement = added.single;
+    variants.value = [for (final row in variants.value)
+      if (isColor && row.color == old) row.copyWith(color:replacement)
+      else if (!isColor && row.size == old) row.copyWith(size:replacement)
+      else row];
+    option.value = next;
+    return;
+  }
   bool removedRow(ProductVariant v) =>
       removed.contains(isColor ? v.color : v.size);
   if (variants.value.any(

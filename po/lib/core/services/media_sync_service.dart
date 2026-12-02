@@ -74,7 +74,7 @@ class MediaSyncNotifier extends Notifier<MediaSyncState> {
     if (state.isSyncing) return;
 
     final tenantId = ref.read(tenantIdProvider);
-    if (tenantId.isEmpty) return;
+    if (tenantId.isEmpty || ref.read(tenantProvider).value?.isPosCloudAllowed != true) return;
 
     state = state.copyWith(isSyncing: true, lastError: null, syncedCount: 0, totalToSync: 0);
 
@@ -131,7 +131,7 @@ class MediaSyncNotifier extends Notifier<MediaSyncState> {
         if (await file.exists()) {
           final url = await mediaService.uploadFile(file, tenantId, 'logos');
           if (url != null) {
-            await tenantRepo.updateTenant(tenant.copyWith(logoUrl: url));
+            await tenantRepo.updateTenant(tenant, tenant.copyWith(logoUrl: url));
           }
         }
       }

@@ -296,7 +296,7 @@ class AdminSettingsScreen extends HookConsumerWidget {
                   pointsToCurrencyRatio: double.tryParse(ratioController.text) ?? 1.0,
                 );
                 try {
-                  await ref.read(adminFirestoreServiceProvider).updateTenant(updated);
+                  await ref.read(adminFirestoreServiceProvider).updateTenant(tenant, updated);
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AppStrings.get('save_success', lang))));
                   }

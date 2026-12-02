@@ -117,13 +117,7 @@ class ActivationScreen extends HookConsumerWidget {
                   ),
                 ),
                 const SizedBox(height: 16),
-                TextButton.icon(
-                  onPressed: () async {
-                    await ref.read(tenantIdProvider.notifier).setTenantId('local_default');
-                  },
-                  icon: const Icon(Icons.cloud_off),
-                  label: const Text('العمل محلياً فقط (بدون سيرفر)'),
-                ),
+                const Text('الباقة A اشتراك مدفوع للحفظ المحلي على جهاز واحد.'),
               ],
             ),
           ),

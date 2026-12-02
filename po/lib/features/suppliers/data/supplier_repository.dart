@@ -19,7 +19,7 @@ class SupplierRepository {
     final cached = _supplierBox.values.where((s) => s.tenantId == tenantId).toList()
       ..sort((a, b) => a.name.compareTo(b.name));
     
-    if (tenantId == 'local_default') return cached;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return cached;
 
     // Background fetch
     _fetchSuppliersRemote(tenantId);
@@ -54,7 +54,7 @@ class SupplierRepository {
     
     await _supplierBox.put(id, finalSupplier);
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
 
     await LocalDbService.addToSyncQueue(
       collectionPath: 'suppliers/$id', 
@@ -66,7 +66,7 @@ class SupplierRepository {
   Future<void> updateSupplier(String tenantId, SupplierModel supplier) async {
     await _supplierBox.put(supplier.id, supplier);
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
 
     await LocalDbService.addToSyncQueue(
       collectionPath: 'suppliers/${supplier.id}', 
@@ -78,7 +78,7 @@ class SupplierRepository {
   Future<void> deleteSupplier(String tenantId, String supplierId) async {
     await _supplierBox.delete(supplierId);
 
-    if (tenantId == 'local_default') return;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
 
     await LocalDbService.addToSyncQueue(
       collectionPath: 'suppliers/$supplierId', 
@@ -91,7 +91,7 @@ class SupplierRepository {
     final cached = _supplierBox.get(supplierId);
     if (cached != null) return cached;
 
-    if (tenantId == 'local_default') return null;
+    if (LocalDbService.storesOnlyLocally(tenantId)) return null;
 
     try {
       final data = await _restService.getDocument('suppliers/$supplierId');

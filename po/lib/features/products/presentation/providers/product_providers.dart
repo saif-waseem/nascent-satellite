@@ -11,8 +11,13 @@ final productsFutureProvider = FutureProvider.autoDispose((ref) async {
   final tenantId = ref.watch(tenantIdProvider);
   ref.watch(productStockVersionProvider);
   if (tenantId.isEmpty) return <ProductModel>[];
-  if(tenantId!='local_default'){final refresh=Timer(const Duration(seconds:30),ref.invalidateSelf);ref.onDispose(refresh.cancel);}
-  return await repo.getProducts(tenantId, limit: 100);
+  final cloud = ref.watch(tenantProvider).value?.isPosCloudAllowed ?? false;
+  final products = await repo.getProducts(tenantId, limit:100);
+  if (ref.mounted && cloud) {
+    final timer=Timer(const Duration(seconds:15),ref.invalidateSelf);
+    ref.onDispose(timer.cancel);
+  }
+  return products;
 });
 
 class PagedProductsState {
@@ -47,55 +52,48 @@ class PagedProductsState {
   }
 }
 
-final pagedInventoryProductsProvider = NotifierProvider<PagedInventoryProductsNotifier, PagedProductsState>(PagedInventoryProductsNotifier.new);
+final pagedInventoryProductsProvider = NotifierProvider.autoDispose<PagedProductsNotifier, PagedProductsState>(PagedProductsNotifier.new);
+final pagedGeneralProductsProvider = NotifierProvider.autoDispose<PagedProductsNotifier, PagedProductsState>(PagedProductsNotifier.new);
 
-class PagedInventoryProductsNotifier extends Notifier<PagedProductsState> {
+class PagedProductsNotifier extends Notifier<PagedProductsState> {
+  int _generation = 0;
   @override
   PagedProductsState build() {
-    ref.watch(tenantIdProvider);
+    final tenant = ref.watch(tenantIdProvider);
     ref.watch(productStockVersionProvider);
-    if(ref.watch(tenantIdProvider)!='local_default'){final refresh=Timer.periodic(const Duration(seconds:30),(_){if(!state.isLoadingMore && state.products.length<=50)loadInitial();});ref.onDispose(refresh.cancel);}
-    Future.microtask(() => loadInitial());
+    final cloud = ref.watch(tenantProvider).value?.isPosCloudAllowed ?? false;
+    final generation = ++_generation;
+    ref.onDispose(() { _generation++; });
+    if (cloud) {
+      final timer = Timer.periodic(const Duration(seconds:15), (_) {
+        if (!state.isLoadingMore) loadInitial();
+      });
+      ref.onDispose(timer.cancel);
+    }
+    if (tenant.isNotEmpty) Future.microtask(() {
+      if (generation == _generation) loadInitial();
+    });
     return PagedProductsState(products: []);
   }
 
-  ProductRepository get repo => ref.read(productRepositoryProvider);
-  String get tenantId => ref.read(tenantIdProvider);
+  Future<void> loadInitial() => _load(false);
+  Future<void> loadMore() => _load(true);
 
-  Future<void> loadInitial() async {
+  Future<void> _load(bool more) async {
+    if (more && (!state.hasMore || state.isLoadingMore)) return;
+    final generation = ++_generation;
+    final tenant = ref.read(tenantIdProvider);
+    final limit = more || state.products.length < 50 ? 50 : state.products.length;
+    final previous = state;
+    state = state.copyWith(isLoadingMore:true);
     try {
-      state = state.copyWith(isLoadingMore: true, error: null);
-      if (tenantId.isEmpty) {
-        state = state.copyWith(isLoadingMore: false, error: 'Tenant ID is missing');
-        return;
-      }
-      final result = await repo.getProductsPaginated(tenantId, limit: 50);
-      state = state.copyWith(
-        products: result.products,
-        lastDocId: result.lastDocId,
-        isLoadingMore: false,
-        hasMore: result.products.length >= 50,
-      );
-    } catch (e) {
-      state = state.copyWith(isLoadingMore: false, error: e.toString());
-    }
-  }
-
-  Future<void> loadMore() async {
-    if (state.isLoadingMore || !state.hasMore) return;
-    
-    try {
-      state = state.copyWith(isLoadingMore: true, error: null);
-      final result = await repo.getProductsPaginated(tenantId, limit: 50, lastDocId: state.lastDocId);
-      
-      state = state.copyWith(
-        products: [...state.products, ...result.products],
-        lastDocId: result.lastDocId,
-        isLoadingMore: false,
-        hasMore: result.products.length >= 50,
-      );
-    } catch (e) {
-      state = state.copyWith(isLoadingMore: false, error: e.toString());
+      final page = await ref.read(productRepositoryProvider).getProductsPaginated(tenant,
+          limit:limit, lastDocId:more ? previous.lastDocId : null);
+      if (generation != _generation) return;
+      state = PagedProductsState(products:[if(more) ...previous.products, ...page.products],
+          lastDocId:page.lastDocId, hasMore:page.products.length >= limit);
+    } catch(e) {
+      if (generation == _generation) state = previous.copyWith(isLoadingMore:false,error:e.toString());
     }
   }
 
@@ -104,72 +102,10 @@ class PagedInventoryProductsNotifier extends Notifier<PagedProductsState> {
     final idx = list.indexWhere((p) => p.id == updated.id);
     if (idx != -1) {
       list[idx] = updated;
-      state = state.copyWith(products: list);
+      state = state.copyWith(products:list);
     }
   }
 }
-
-final pagedGeneralProductsProvider = NotifierProvider<PagedGeneralProductsNotifier, PagedProductsState>(PagedGeneralProductsNotifier.new);
-
-class PagedGeneralProductsNotifier extends Notifier<PagedProductsState> {
-  @override
-  PagedProductsState build() {
-    ref.watch(tenantIdProvider);
-    ref.watch(productStockVersionProvider);
-    Future.microtask(() => loadInitial());
-    return PagedProductsState(products: []);
-  }
-
-  ProductRepository get repo => ref.read(productRepositoryProvider);
-  String get tenantId => ref.read(tenantIdProvider);
-
-  Future<void> loadInitial() async {
-    try {
-      state = state.copyWith(isLoadingMore: true, error: null);
-      if (tenantId.isEmpty) {
-        state = state.copyWith(isLoadingMore: false, error: 'Tenant ID is missing');
-        return;
-      }
-      final result = await repo.getProductsPaginated(tenantId, limit: 50);
-      state = state.copyWith(
-        products: result.products,
-        lastDocId: result.lastDocId,
-        isLoadingMore: false,
-        hasMore: result.products.length >= 50,
-      );
-    } catch (e) {
-      state = state.copyWith(isLoadingMore: false, error: e.toString());
-    }
-  }
-
-  Future<void> loadMore() async {
-    if (state.isLoadingMore || !state.hasMore) return;
-    
-    try {
-      state = state.copyWith(isLoadingMore: true, error: null);
-      final result = await repo.getProductsPaginated(tenantId, limit: 50, lastDocId: state.lastDocId);
-      
-      state = state.copyWith(
-        products: [...state.products, ...result.products],
-        lastDocId: result.lastDocId,
-        isLoadingMore: false,
-        hasMore: result.products.length >= 50,
-      );
-    } catch (e) {
-      state = state.copyWith(isLoadingMore: false, error: e.toString());
-    }
-  }
-
-  void updateProductInState(ProductModel updated) {
-    final list = [...state.products];
-    final idx = list.indexWhere((p) => p.id == updated.id);
-    if (idx != -1) {
-      list[idx] = updated;
-      state = state.copyWith(products: list);
-    }
-  }
-}
-
 final productSearchQueryProvider = NotifierProvider<ProductSearchQuery, String>(ProductSearchQuery.new);
 
 class ProductSearchQuery extends Notifier<String> {
@@ -180,8 +116,7 @@ class ProductSearchQuery extends Notifier<String> {
 
 final filteredProductsProvider = FutureProvider.autoDispose<List<ProductModel>>((ref) async {
   final query = ref.watch(productSearchQueryProvider).toLowerCase();
-  final productsAsync = ref.watch(productsFutureProvider);
-  final allProducts = productsAsync.value ?? [];
+  final allProducts = await ref.watch(productsFutureProvider.future);
 
   if (query.isEmpty) {
     return allProducts;
@@ -195,8 +130,9 @@ final filteredProductsProvider = FutureProvider.autoDispose<List<ProductModel>>(
 
 final archivedProductsProvider = Provider.autoDispose((ref) {
   final productsAsync = ref.watch(productsFutureProvider);
-  return productsAsync.whenData((products) {
-    return products.where((p) => p.isArchived).toList();
+  final tenant = ref.watch(tenantIdProvider);
+  return productsAsync.whenData((_) {
+    return ref.read(productRepositoryProvider).box.values.where((p) => p.tenantId == tenant && p.isArchived).toList();
   });
 });
 

@@ -21,50 +21,56 @@ final localCacheServiceProvider = Provider((ref) => LocalCacheService());
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  runApp(const MaterialApp(home: Scaffold(body: Center(child: CircularProgressIndicator()))));
 
-  // Initialize Supabase SQL Database & Cloudflare Storage
-  await SupabaseConfig.initialize();
+  try {
+    // Initialize Supabase SQL Database & Cloudflare Storage
+    await SupabaseConfig.initialize();
 
-  // Initialize Local Cache (Hive)
-  final cacheService = LocalCacheService();
-  await cacheService.init();
+    // Initialize Local Cache (Hive)
+    final cacheService = LocalCacheService();
+    await cacheService.init();
 
-  // Environment Audit
-  final options = DefaultFirebaseOptions.currentPlatform;
-  final isConfigured = !options.apiKey.contains('REPLACE_WITH_');
-  if (!isConfigured) {
-    debugPrint('WARNING: Firebase is NOT configured. Synchronization will fail.');
-  }
-
-  await Firebase.initializeApp(options: options);
-  
-  // Sign in anonymously to ensure Storage permissions if rules require auth
-  if (isConfigured) {
-    try {
-      final auth = FirebaseAuth.instance;
-      if (auth.currentUser == null) {
-        await auth.signInAnonymously();
-        debugPrint('Debug: Admin App signed in anonymously as ${auth.currentUser?.uid}');
-      } else {
-        debugPrint('Debug: Admin App already signed in as ${auth.currentUser?.uid}');
-      }
-    } catch (e, stack) {
-      debugPrint('Debug: Admin App anonymous sign-in failed: $e');
-      debugPrint('Stacktrace: $stack');
+    // Environment Audit
+    final options = DefaultFirebaseOptions.currentPlatform;
+    final isConfigured = !options.apiKey.contains('REPLACE_WITH_');
+    if (!isConfigured) {
+      debugPrint('WARNING: Firebase is NOT configured. Synchronization will fail.');
     }
-  }
-  
-  final container = ProviderContainer(
-    overrides: [
-      localCacheServiceProvider.overrideWithValue(cacheService),
-    ],
-  );
-  // Notification Service initialization moved to where tenantId is available
 
-  runApp(UncontrolledProviderScope(
-    container: container,
-    child: isConfigured ? const StoreAdminApp() : const ConfigErrorApp(),
-  ));
+    await Firebase.initializeApp(options: options);
+
+    // Sign in anonymously to ensure Storage permissions if rules require auth
+    if (isConfigured) {
+      try {
+        final auth = FirebaseAuth.instance;
+        if (auth.currentUser == null) {
+          await auth.signInAnonymously().timeout(const Duration(seconds: 12));
+          debugPrint('Debug: Admin App signed in anonymously as ${auth.currentUser?.uid}');
+        } else {
+          debugPrint('Debug: Admin App already signed in as ${auth.currentUser?.uid}');
+        }
+      } catch (e, stack) {
+        debugPrint('Debug: Admin App anonymous sign-in failed: $e');
+        debugPrint('Stacktrace: $stack');
+      }
+    }
+
+    final container = ProviderContainer(
+      overrides: [
+        localCacheServiceProvider.overrideWithValue(cacheService),
+      ],
+    );
+    // Notification Service initialization moved to where tenantId is available
+
+    runApp(UncontrolledProviderScope(
+      container: container,
+      child: isConfigured ? const StoreAdminApp() : const ConfigErrorApp(),
+    ));
+  } catch (error, stack) {
+    debugPrint('$error\n$stack');
+    runApp(MaterialApp(home: Scaffold(body: Center(child: SelectableText('تعذّر بدء التشغيل\n$error')))));
+  }
 }
 
 class ConfigErrorApp extends StatelessWidget {

@@ -1,3 +1,4 @@
+import 'package:uuid/uuid.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_models/shared_models.dart';
@@ -42,6 +43,7 @@ class CategoryManagementScreen extends ConsumerWidget {
   }
 
   void _showCategoryDialog(BuildContext context, WidgetRef ref, {CategoryModel? category}) {
+    final id = category?.id ?? const Uuid().v4();
     final controller = TextEditingController(text: category?.name);
     showDialog(
       context: context,
@@ -60,12 +62,14 @@ class CategoryManagementScreen extends ConsumerWidget {
               if (name.isEmpty) return;
 
               final tenantId = ref.read(tenantIdProvider);
-              if (category == null) {
-                await ref.read(categoryRepositoryProvider).addCategory(tenantId, CategoryModel(id: '', name: name, icon: 'folder'));
-              } else {
-                await ref.read(categoryRepositoryProvider).updateCategory(tenantId, category.copyWith(name: name));
+              try {
+                await ref.read(categoryRepositoryProvider).save(tenantId,
+                    CategoryModel(id:id, name:name, icon:category?.icon ?? 'folder'));
+                ref.invalidate(categoriesProvider);
+                if (context.mounted) Navigator.pop(context);
+              } catch (e) {
+                if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('تعذر حفظ التصنيف: $e')));
               }
-              if (context.mounted) Navigator.pop(context);
             },
             child: const Text('حفظ'),
           ),
@@ -85,8 +89,13 @@ class CategoryManagementScreen extends ConsumerWidget {
           TextButton(
             onPressed: () async {
               final tenantId = ref.read(tenantIdProvider);
-              await ref.read(categoryRepositoryProvider).deleteCategory(tenantId, category.id);
-              if (context.mounted) Navigator.pop(context);
+              try {
+                await ref.read(categoryRepositoryProvider).deleteCategory(tenantId, category.id);
+                ref.invalidate(categoriesProvider);
+                if (context.mounted) Navigator.pop(context);
+              } catch (e) {
+                if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('تعذر حذف التصنيف: $e')));
+              }
             },
             child: const Text('حذف', style: TextStyle(color: Colors.red)),
           ),

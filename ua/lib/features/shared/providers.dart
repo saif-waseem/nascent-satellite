@@ -104,6 +104,22 @@ class UserActions {
     ref.read(userPhoneProvider.notifier).setPhone(storedPhone);
   }
 
+  Future<bool> resumeBuyerIdentity(User identity, {required bool rememberMe}) async {
+    final tenant = await ref.read(resolvedTenantIdProvider.future);
+    final profiles = await FirebaseFirestore.instance.collection('users')
+        .where('tenantId',isEqualTo:tenant).where('identityUid',isEqualTo:identity.uid).limit(2).get(const GetOptions(source:Source.server));
+    if (profiles.docs.isEmpty) return false;
+    if (profiles.docs.length != 1) throw StateError('توجد عدة حسابات مرتبطة. تواصل مع إدارة المتجر.');
+    final profile = profiles.docs.single;
+    if (profile.data()['accountState']=='pendingDeletion') throw StateError('الحساب معلّق بانتظار الاستعادة');
+    final phone = profile.data()['phone'];
+    if(phone is! String || profile.id != '${tenant}_$phone' || FirebaseAuth.instance.currentUser?.uid!=identity.uid) throw StateError('تعذر تأكيد هوية الحساب');
+    final prefs = await SharedPreferences.getInstance();
+    if(rememberMe){await prefs.setString('user_phone',phone);}else{await prefs.remove('user_phone');}
+    ref.read(userPhoneProvider.notifier).setPhone(phone);
+    return true;
+  }
+
   Future<void> register({
     required String email,
     required String name, 
@@ -637,7 +653,7 @@ class OrderActions {
   final Ref ref;
   OrderActions(this.ref);
 
-  Future<String> placeOrder({
+  Future<({OrderModel order, String pendingKey, bool applied})> placeOrder({
     required List<Map<String, dynamic>> items,
     required double total,
     required String address,
@@ -654,8 +670,13 @@ class OrderActions {
   }) async {
     final resolvedId = await ref.read(resolvedTenantIdProvider.future);
     
-    final finalOrderId = orderId ?? FirebaseFirestore.instance.collection('orders').doc().id;
+
     final suffix = userPhone.contains('_') ? userPhone.split('_').last : userPhone;
+    final prefs = await SharedPreferences.getInstance();
+    final pendingKey = 'pending-checkout/${Uri.encodeComponent(resolvedId)}/${Uri.encodeComponent(suffix)}/${orderId ?? "new"}';
+    final attempt = prefs.getString(pendingKey) ?? FirebaseFirestore.instance.collection('orders').doc().id;
+    if (!await prefs.setString(pendingKey, attempt)) throw StateError('تعذّر حفظ رقم المحاولة');
+    final finalOrderId = orderId ?? attempt;
     final newOrder = OrderModel(
       id: finalOrderId,
       tenantId: resolvedId,
@@ -675,7 +696,12 @@ class OrderActions {
     );
 
     print('OrderActions: Saving order and updating stock atomically via Transaction...');
-    await ref.read(firestoreServiceProvider).placeOrder(newOrder,couponId:couponId);
+    final result = await ref.read(firestoreServiceProvider).placeOrder(newOrder, couponId:couponId, attempt:attempt, editing:orderId != null);
+    if (result.applied) _notify(resolvedId, newOrder, finalOrderId);
+    return (order: result.order, pendingKey: pendingKey, applied:result.applied);
+  }
+
+  Future<void> _notify(String resolvedId, OrderModel newOrder, String finalOrderId) async {
     
     print('OrderActions: Order placed successfully. Sending notifications...');
     
@@ -700,7 +726,6 @@ class OrderActions {
        print('OrderActions: Notification failed (non-critical): $e');
     }
     
-    return finalOrderId;
   }
 
   Future<void> updateOrderStatus(String orderId, OrderStatus status) async {

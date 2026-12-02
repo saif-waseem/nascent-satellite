@@ -33,21 +33,21 @@ class TenantModel extends Equatable {
   final String? managerName; // [NEW]
   @HiveField(13)
   final String? managerPhone; // [NEW]
-  @HiveField(32)
+  @HiveField(32, defaultValue: false)
   final bool isStoreEnabled; // [NEW]
-  @HiveField(29)
+  @HiveField(29, defaultValue: false)
   final bool isPosEnabled; // [NEW]
   @HiveField(30)
   final DateTime? posExpiryDate; // [NEW]
   @HiveField(31)
   final String? posActivationCode; // [NEW]
-  @HiveField(34)
+  @HiveField(34, defaultValue: false)
   final bool isCarsEnabled; // [NEW]
   @HiveField(35)
   final DateTime? carsExpiryDate; // [NEW]
   @HiveField(36)
   final String? carsActivationCode; // [NEW]
-  @HiveField(33)
+  @HiveField(33, defaultValue: 'retail')
   final String appType; // [NEW] 'retail', 'restaurant', 'cars', etc.
 
   // ==================== Tiers & Super Admin Controls ====================
@@ -83,7 +83,10 @@ class TenantModel extends Equatable {
   final bool carsExcelEnabled; // استيراد وتصدير إكسل لبرنامج السيارات
 
   String get effectiveCarsTier => carsTier.isNotEmpty ? carsTier : posTier;
-  bool get isCarsExcelAllowed => carsExcelEnabled || posExcelEnabled || effectiveCarsTier == 'C' || effectiveCarsTier == 'D';
+  bool get hasActiveCarsSubscription => isActive && isCarsEnabled &&
+      (carsExpiryDate == null || carsExpiryDate!.isAfter(DateTime.now()));
+  bool get isCarsExcelAllowed => hasActiveCarsSubscription && effectiveCarsTier != 'A' &&
+      (carsExcelEnabled || effectiveCarsTier == 'C' || effectiveCarsTier == 'D');
 
   bool get isPosTrialValid =>
       isTrialActive &&
@@ -96,9 +99,7 @@ class TenantModel extends Equatable {
   }
 
   /// Normalized POS subscription tier ('A', 'B', 'C', 'D').
-  /// Automatically downgrades to 'A' (local-only) when expired past grace days.
   String get effectivePosTier {
-    if (isPosSubscriptionExpiredBeyondGrace) return 'A';
     final normalized = posTier.trim().toUpperCase();
     return const ['A', 'B', 'C', 'D'].contains(normalized) ? normalized : 'A';
   }
@@ -115,28 +116,30 @@ class TenantModel extends Equatable {
     };
   }
 
+  bool get _hasAdvancedPosFeatures => effectivePosTier != 'A' && !isPosSubscriptionExpiredBeyondGrace;
+
   bool get isPosLanAllowed =>
-      effectivePosTier != 'A' &&
+      _hasAdvancedPosFeatures &&
       (posLanSyncEnabled || const ['B', 'C', 'D'].contains(effectivePosTier));
 
   bool get isPosCloudAllowed =>
-      effectivePosTier != 'A' &&
+      _hasAdvancedPosFeatures &&
       (posCloudBackupEnabled || const ['C', 'D'].contains(effectivePosTier));
 
   bool get isPosRemoteDashAllowed =>
-      effectivePosTier != 'A' &&
+      _hasAdvancedPosFeatures &&
       (posRemoteDashEnabled || const ['C', 'D'].contains(effectivePosTier));
 
   bool get isPosExcelAllowed =>
-      effectivePosTier != 'A' &&
+      _hasAdvancedPosFeatures &&
       (posExcelEnabled || const ['C', 'D'].contains(effectivePosTier));
 
   bool get isPosMultiBranchAllowed =>
-      effectivePosTier != 'A' &&
+      _hasAdvancedPosFeatures &&
       (posMultiBranchEnabled || effectivePosTier == 'D');
 
   bool get isPosVideoGenAllowed =>
-      effectivePosTier != 'A' &&
+      _hasAdvancedPosFeatures &&
       (posVideoGenEnabled || const ['C', 'D'].contains(effectivePosTier));
   
   // Loyalty Settings
@@ -364,7 +367,7 @@ class TenantModel extends Equatable {
       description: json['description'] as String? ?? '',
       whatsappNumber: json['whatsappNumber'] as String? ?? '',
       primaryColor: json['primaryColor'] as String? ?? '#000000',
-      isActive: json['isActive'] as bool? ?? false,
+      isActive: (json['isActive'] ?? json['is_active']) as bool? ?? false,
       createdAt: _parseDate(json['createdAt']),
       expiryDate: json['expiryDate'] != null ? _parseDate(json['expiryDate']) : null,
       activationCode: json['activationCode'] as String?,
@@ -391,9 +394,9 @@ class TenantModel extends Equatable {
       isPosEnabled: json['isPosEnabled'] as bool? ?? false,
       posExpiryDate: json['posExpiryDate'] != null ? _parseDate(json['posExpiryDate']) : null,
       posActivationCode: json['posActivationCode'] as String?,
-      isCarsEnabled: json['isCarsEnabled'] as bool? ?? false,
-      carsExpiryDate: json['carsExpiryDate'] != null ? _parseDate(json['carsExpiryDate']) : null,
-      carsActivationCode: json['carsActivationCode'] as String?,
+      isCarsEnabled: (json['isCarsEnabled'] ?? json['is_cars_enabled']) as bool? ?? false,
+      carsExpiryDate: (json['carsExpiryDate'] ?? json['cars_expiry_date']) != null ? _parseDate(json['carsExpiryDate'] ?? json['cars_expiry_date']) : null,
+      carsActivationCode: (json['carsActivationCode'] ?? json['cars_activation_code']) as String?,
       appType: json['appType'] as String? ?? 'retail',
       posTier: json['posTier'] as String? ?? json['pos_tier'] as String? ?? 'A',
       posDeviceLimit: json['posDeviceLimit'] as int? ?? json['pos_device_limit'] as int? ?? 1,
@@ -411,6 +414,20 @@ class TenantModel extends Equatable {
       carsTier: json['carsTier'] as String? ?? json['cars_tier'] as String? ?? json['posTier'] as String? ?? json['pos_tier'] as String? ?? 'A',
       carsExcelEnabled: json['carsExcelEnabled'] as bool? ?? json['cars_excel_enabled'] as bool? ?? true,
     );
+  }
+
+  Map<String, dynamic> settingsChangesSince(TenantModel previous) {
+    final before = previous.toJson();
+    final after = toJson();
+    const editable = [
+      'name', 'logoUrl', 'description', 'whatsappNumber', 'managerName',
+      'managerPhone', 'countryCode', 'currencyUnit', 'shippingCost',
+      'registrationPoints', 'purchasePointsPercent', 'pointsToCurrencyRatio',
+      'sharesRewardPoints', 'reviewRewardPoints', 'firstOrderDiscountEnabled',
+      'firstOrderDiscountPercent', 'firstOrderDiscountAmount',
+      'maxDailyReviewPoints', 'maxDailySharePoints', 'maxDailyPurchasePoints',
+    ];
+    return {for (final key in editable) if (before[key] != after[key]) key: after[key]};
   }
 
   TenantModel copyWith({

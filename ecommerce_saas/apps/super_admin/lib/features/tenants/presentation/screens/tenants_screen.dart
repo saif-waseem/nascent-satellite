@@ -57,6 +57,7 @@ class TenantsScreen extends HookConsumerWidget {
             child: tenants.isEmpty 
               ? Center(child: Text(AppStrings.get('no_tenants_found', lang.value)))
               : ListView.builder(
+                  padding: EdgeInsets.only(bottom:88+MediaQuery.paddingOf(context).bottom),
                   itemCount: tenants.length,
                   itemBuilder: (context, index) {
                     final tenant = tenants[index];
@@ -237,7 +238,7 @@ class _TenantCard extends ConsumerWidget {
 
   Widget _buildInfoRow(BuildContext context, String label, String value, {bool isActivationCode = false}) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
@@ -247,15 +248,15 @@ class _TenantCard extends ConsumerWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                 Flexible(child: Text(value, style: const TextStyle(fontWeight: FontWeight.w500), overflow: TextOverflow.ellipsis)),
+                 Flexible(child: Text(value, style: const TextStyle(fontWeight: FontWeight.w500), softWrap: true)),
                  if (isActivationCode && value != '-' && value != 'N/A')
                    IconButton(
                      icon: const Icon(Icons.copy, size: 16, color: Colors.blue),
                      onPressed: () {
                         Clipboard.setData(ClipboardData(text: value));
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Code copied to clipboard!')));
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم نسخ الكود')));
                      },
-                     constraints: const BoxConstraints(),
+                     constraints: const BoxConstraints(minWidth:44,minHeight:44),
                      padding: const EdgeInsets.only(left: 8),
                    )
               ],

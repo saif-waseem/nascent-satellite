@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,7 +20,7 @@ class CheckoutScreen extends ConsumerStatefulWidget {
 }
 
 class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
-  final _draftId = FirebaseFirestore.instance.collection('orders').doc().id;
+  bool _submitting = false;
   int _currentStep = 0;
   String _selectedPayment = 'Direct Payment';
   String _address = '';
@@ -102,7 +103,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
     
     final phone = ref.read(userPhoneProvider);
     if (phone == null) {
-      context.go('/login');
+      context.go('/login?next=checkout');
     }
   }
 
@@ -110,7 +111,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
 
-    final savedPhone = prefs.getString('user_phone');
+    final savedPhone = prefs.getString('checkout_phone') ?? prefs.getString('user_phone');
     final savedAddress = prefs.getString('user_address');
     final savedCountryCode = prefs.getString('user_country_code');
     final savedCountryName = prefs.getString('user_country_name');
@@ -654,18 +655,20 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
       return;
     }
     
+    if (_submitting) return;
+    _submitting = true;
     // 1. Loading Indicator
-    showDialog(context: context, barrierDismissible: false, builder: (_) => const Center(child: CircularProgressIndicator()));
+    showDialog(context: context, barrierDismissible: false, builder: (_) => const PopScope(canPop:false,child:Center(child: CircularProgressIndicator())));
     
     try {
       // 2. Simulate Delay (Network)
-      await Future.delayed(const Duration(seconds: 2));
+
       
       // 3. Deduct redeemed points
       final user = ref.read(userProvider).value;
       final rawPhone = _phoneController.text.trim();
       final purePhone = rawPhone.contains('_') ? rawPhone.split('_').last : rawPhone;
-      final userPhone = user?.id ?? purePhone;
+      final userPhone = user?.id ?? ref.read(userPhoneProvider) ?? purePhone;
       
       
       // 4. Calculate points to award (Awarding based on percentage of purchase)
@@ -710,7 +713,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
 
       final fullAddress = '$_selectedCountryName - ${_governorateController.text.trim()} - ${_locationController.text.trim()}';
 
-      final orderId = await ref.read(orderActionsProvider).placeOrder(
+      final receipt = await ref.read(orderActionsProvider).placeOrder(
         items: orderItems,
         total: total,
         address: fullAddress, 
@@ -721,61 +724,49 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
         discountAmount: totalDiscount,
         shippingCost: shipping,
         couponCode: _discountCodeController.text.trim().toUpperCase(),
-        orderId: editingOrderId ?? _draftId,
+        orderId: editingOrderId,
         couponId: _appliedCouponId,
         landmark: _landmarkController.text.trim(),
       );
 
       // --- Stock deduction is now handled entirely inside OrderActions.placeOrder ---
       
-      // Reset editing state
-      ref.read(editingOrderIdProvider.notifier).set(null);
-      
-      // Save address, phone and landmark for next time
+      if (!mounted) return;
+      final order = receipt.order;
+      final orderId = order.id;
+      final sameCart = const DeepCollectionEquality().equals(order.items, orderItems);
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('user_address', fullAddress);
-      await prefs.setString('user_country_code', _selectedCountry);
-      await prefs.setString('user_country_name', _selectedCountryName);
-      await prefs.setString('user_governorate', _governorateController.text.trim());
-      await prefs.setString('user_location', _locationController.text.trim());
-      await prefs.setString('user_phone', purePhone);
-      await prefs.setString('user_landmark', _landmarkController.text.trim());
-      await prefs.setString('last_payment_method', _selectedPayment);
-
-      // Update user profile in Firestore
-      if (user != null) {
-        await ref.read(userActionsProvider).updateUserProfile(
-          address: fullAddress,
-          landmark: _landmarkController.text.trim(),
-        );
-      }
-
-      // 9. Clear Cart
-      ref.read(cartProvider.notifier).clear();
-      
+      if (!mounted) return;
+      if (sameCart) ref.read(cartProvider.notifier).clear();
+      ref.read(editingOrderIdProvider.notifier).set(null);
+      if (receipt.applied) _rememberDelivery(prefs, fullAddress, purePhone, user != null);
       if (mounted) {
         Navigator.pop(context); // Close Loader
         
         // Success Dialog
-        showDialog(
+        await showDialog<void>(
           context: context,
           barrierDismissible: false,
           builder: (ctx) => AlertDialog(
+            scrollable: true,
             title: Text(AppStrings.get('order_placed', lang)),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (!receipt.applied) Text(lang == 'ar' ? 'تم استرجاع طلبك السابق' : 'Your existing order was recovered'),
+                if (!sameCart) Text(lang == 'ar' ? 'احتفظنا بالتغييرات في سلتك' : 'Changes to your cart were kept'),
                 const Icon(Icons.check_circle, color: Colors.green, size: 64),
                 const SizedBox(height: 16),
                 Text(AppStrings.get('order_placed_msg', lang).replaceFirst('{id}', orderId)),
                 const SizedBox(height: 8),
-                Text(AppStrings.get('paid_amount', lang).replaceFirst('{amount}', formatCurrency(total)), style: const TextStyle(fontWeight: FontWeight.bold)),
+                Text('${AppStrings.get('total', lang)}: ${formatCurrency(order.total)}', style: const TextStyle(fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
-                Text(
-                  AppStrings.get('points_pending', lang).replaceFirst('{points}', formatNumber(pointsToAward)), 
+                Text(AppStrings.get(order.status == OrderStatus.cancelled ? 'status_cancelled' : order.status == OrderStatus.completed || order.tracking.toLowerCase() == 'delivered' ? 'tracking_delivered' : order.tracking.toLowerCase() == 'shipped' ? 'tracking_shipped' : order.tracking.toLowerCase() == 'processing' ? 'tracking_processing' : 'tracking_pending', lang)),
+                if(order.pointsAwarded > 0) Text(
+                  '${AppStrings.get('points_pending', lang)}: ${formatNumber(order.pointsAwarded)}', 
                   style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.orange)
                 ),
-                Text(AppStrings.get('points_confirmed_later', lang), style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                if(order.pointsAwarded > 0) Text(AppStrings.get('points_confirmed_later', lang), style: const TextStyle(fontSize: 12, color: Colors.grey)),
               ],
             ),
             actions: [
@@ -796,16 +787,31 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
             ],
           ),
         );
+        try { await prefs.remove(receipt.pendingKey); } catch(e) { debugPrint('Checkout acknowledgement: $e'); }
       }
     } catch (e) {
       if (mounted) {
         Navigator.pop(context); // Close Loader
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${AppStrings.get('error', lang)}: $e'), backgroundColor: Colors.red)
+          SnackBar(content: Text(e is FirebaseException && ['unavailable','deadline-exceeded','aborted','network-request-failed'].contains(e.code) ? (lang == 'ar' ? 'تعذّر تأكيد الطلب. أعد المحاولة بعد الاتصال لاسترجاع الطلب نفسه.' : 'Connection interrupted. Retry to confirm the same order.') : '${AppStrings.get('error', lang)}: $e'), backgroundColor: Colors.red)
         );
       }
+    } finally {
+      _submitting = false;
     }
   }
+
+  Future<void> _rememberDelivery(SharedPreferences prefs, String fullAddress, String phone, bool updateProfile) async {
+    try {
+      final landmark = _landmarkController.text.trim();
+      final settings = {'user_address':fullAddress, 'user_country_code':_selectedCountry,
+        'user_country_name':_selectedCountryName, 'user_governorate':_governorateController.text.trim(),
+        'user_location':_locationController.text.trim(), 'checkout_phone':phone, 'user_landmark':landmark, 'last_payment_method':_selectedPayment};
+      for(final entry in settings.entries) {await prefs.setString(entry.key,entry.value);}
+      if(mounted && updateProfile) await ref.read(userActionsProvider).updateUserProfile(address:fullAddress,landmark:landmark);
+    } catch(e) {debugPrint('Checkout delivery preferences: $e');}
+  }
+
   
   @override
   void dispose() {

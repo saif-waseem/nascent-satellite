@@ -101,14 +101,7 @@ class SuperAdminSupabaseService {
   Future<void> endFreeTrial(String tenantId) async {
     await client.from('tenants').update({
       'isTrialActive': false,
-      'posTier': 'A', // Demote to Free Tier A
-      'posDeviceLimit': 1,
-      'posLanSyncEnabled': false,
-      'posCloudBackupEnabled': false,
-      'posRemoteDashEnabled': false,
-      'posExcelEnabled': false,
-      'posMultiBranchEnabled': false,
-      'posVideoGenEnabled': false,
+      'isPosEnabled': false,
     }).eq('id', tenantId);
   }
 

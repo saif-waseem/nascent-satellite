@@ -84,6 +84,9 @@ class AdminSupabaseService {
   final undo = const CatalogUndo('admin');
   Future<void> undoEntry(String tenant,Map<String,dynamic> entry) async {
     await client.rpc('undo_product_edit', params:{'p_tenant':tenant,'p_id':entry['id'],'p_expected':entry['expected'],'p_restore':entry['restore']});
+    final row=await client.from('products').select().eq('tenant_id',tenant).eq('id',entry['id']).single();
+    final restored=ProductCatalog.encode(ProductCatalog.decode(row));
+    CatalogUndo.restore(restored,{'expected':entry['restore'],'restore':{},'name':entry['name']});
     await _markBackup(tenant,entry['id'] as String);
     unawaited(_flushBackup());
   }

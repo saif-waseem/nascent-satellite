@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_models/shared_models.dart';
 import '../../../core/services/firestore_rest_service.dart';
@@ -22,7 +21,7 @@ class StaffRepository {
     };
 
     final results = await _restService.runQuery('staff', query);
-    return results.map((data) => StaffMemberModel.fromJson(data)).toList();
+    return results.where((data) => data['tenantId'] == tenantId).map((data) => StaffMemberModel.fromJson(data)).toList();
   }
 
   Future<void> saveStaff(StaffMemberModel staff) async {

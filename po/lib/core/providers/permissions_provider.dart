@@ -5,9 +5,19 @@ import '../services/firestore_rest_service.dart';
 
 class CurrentStaff extends Notifier<StaffMemberModel?> {
   @override
-  StaffMemberModel? build() => null;
-  
-  void set(StaffMemberModel? staff) => state = staff;
+  StaffMemberModel? build() {
+    // A staff session belongs to exactly one active store.
+    ref.watch(tenantIdProvider);
+    return null;
+  }
+
+  void set(StaffMemberModel? staff) {
+    final tenant = ref.read(tenantIdProvider);
+    if (staff != null && (tenant.isEmpty || staff.tenantId != tenant || !staff.isActive)) {
+      return;
+    }
+    state = staff;
+  }
 }
 
 final currentStaffProvider = NotifierProvider<CurrentStaff, StaffMemberModel?>(CurrentStaff.new);
@@ -53,8 +63,7 @@ final rolesProvider = StreamProvider((ref) {
 final permissionsProvider = Provider<Set<PosPermission>>((ref) {
   final staff = ref.watch(currentStaffProvider);
   
-  // If no staff selected → Owner mode → ALL permissions
-  if (staff == null) return PosPermission.values.toSet();
+  if (staff == null) return const <PosPermission>{};
 
   // 1. Try to find the role in custom roles
   final rolesAsync = ref.watch(rolesProvider);

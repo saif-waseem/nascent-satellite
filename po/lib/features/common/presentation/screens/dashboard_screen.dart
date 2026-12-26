@@ -1,7 +1,6 @@
 import '../widgets/dashboard_shortcuts.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:shared_models/shared_models.dart';
 import '../../../suppliers/presentation/screens/supplier_list_screen.dart';
 import '../../../suppliers/presentation/screens/purchase_invoice_screen.dart';
@@ -167,12 +166,12 @@ class DashboardScreen extends HookConsumerWidget {
                   ),
                   child: staffAsync.when(
                     data: (list) => DropdownButton<StaffMemberModel>(
-                      value: currentStaff,
+                      value: list.where((s) => s.isActive && s.id == currentStaff?.id && s.tenantId == tenantId).firstOrNull,
                       isExpanded: true,
                       dropdownColor: const Color(0xFF334155),
                       hint: const Text('اختر الموظف', style: TextStyle(color: Colors.white70, fontSize: 13)),
                       underline: const SizedBox(),
-                      items: list.map((s) => DropdownMenuItem(
+                      items: list.where((s) => s.isActive && s.tenantId == tenantId).map((s) => DropdownMenuItem(
                         value: s,
                         child: Text(s.name, style: const TextStyle(color: Colors.white, fontSize: 13)),
                       )).toList(),
@@ -185,8 +184,9 @@ class DashboardScreen extends HookConsumerWidget {
                               return;
                             }
                           }
+                          if (!context.mounted) return;
                           final success = await _showPinDialog(context, val);
-                          if (success) {
+                          if (success && context.mounted) {
                             ref.read(currentStaffProvider.notifier).set(val);
                           }
                         }
@@ -294,10 +294,10 @@ class DashboardScreen extends HookConsumerWidget {
                 spacing: 12,
                 runSpacing: 12,
                 alignment: WrapAlignment.center,
-                children: list.map((s) => InkWell(
+                children: list.where((s) => s.isActive).map((s) => InkWell(
                   onTap: () async {
                     final success = await _showPinDialog(context, s);
-                    if (success) {
+                    if (success && context.mounted) {
                       ref.read(currentStaffProvider.notifier).set(s);
                     }
                   },

@@ -15,7 +15,11 @@ try {
         if (Test-Path pubspec.lock) { $options += '--enforce-lockfile' }
         flutter pub get @options
         if ($LASTEXITCODE) { $failed += "$app dependencies"; continue }
-        flutter test --no-pub -r expanded
+        $testOptions = @()
+        if ($app -eq 'ecommerce_saas/apps/super_admin') {
+            $testOptions += '--dart-define=SUPABASE_URL=http://127.0.0.1:38971'
+        }
+        flutter test --no-pub -r expanded @testOptions
         if ($LASTEXITCODE) { $failed += "$app tests" }
     }
 } finally { Pop-Location }

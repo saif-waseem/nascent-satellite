@@ -33,7 +33,28 @@ class FirestoreRestService {
         if (authToken != null) 'Authorization': 'Bearer $authToken',
       };
 
-  // --- Core CRUD Operations ---
+  // Never cache license queries or fall back to cached search results.
+  Future<Map<String,dynamic>?> carsLicense({String? code,String? id, http.Client? client}) async {
+    if ((code==null)==(id==null) || code=='' || id=='') throw ArgumentError('Expected one license selector');
+    final c=client??http.Client();
+    try {
+      final uri=Uri.parse(id==null?'$baseUrl:runQuery':'$baseUrl/tenants/${Uri.encodeComponent(id)}').replace(queryParameters:{'key':apiKey});
+      final response=await (id!=null?c.get(uri,headers:_headers):c.post(uri,headers:_headers,body:utf8.encode(jsonEncode({
+          'structuredQuery':{'from':[{'collectionId':'tenants'}],'where':{'fieldFilter':{'field':{'fieldPath':'carsActivationCode'},'op':'EQUAL','value':{'stringValue':code}}},'limit':2}
+        })))).timeout(const Duration(seconds:12));
+      if(response.statusCode==404 && id!=null)return null;
+      if(response.statusCode!=200) throw StateError('تعذّر التحقق من اشتراك السيارات (${response.statusCode})');
+      final payload=jsonDecode(utf8.decode(response.bodyBytes));
+      final docs=id!=null?[payload]:[for(final row in payload as List) if(row['document']!=null) row['document']];
+      if(docs.isEmpty)return null;
+      if(docs.length!=1)throw const FormatException('رمز مكرر، راجع السوبر أدمن');
+      final doc=docs.single as Map<String,dynamic>;
+      final key=(doc['name'] as String).split('/').last;
+      final data=_fromFirestore(doc);
+      if(key.isEmpty || (id!=null && key!=id) || (code!=null && data['carsActivationCode']!=code)) throw const FormatException('بيانات الاشتراك غير متطابقة');
+      return {...data,'id':key};
+    } finally {if(client==null)c.close();}
+  }
 
   Future<Map<String, dynamic>?> getDocument(String path) async {
     final url = '$baseUrl/$path?key=$apiKey';

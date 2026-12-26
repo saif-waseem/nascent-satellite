@@ -19,7 +19,6 @@ class CustomizationTab extends HookConsumerWidget {
     final headerController = useTextEditingController();
     final footerController = useTextEditingController();
     final barcodeTemplate = useState('Standard');
-    final isSyncEnabled = useState(true);
 
     // Update controllers when data is loaded
     useEffect(() {
@@ -27,7 +26,6 @@ class CustomizationTab extends HookConsumerWidget {
         headerController.text = settings.receiptHeader;
         footerController.text = settings.receiptFooter;
         barcodeTemplate.value = settings.barcodeTemplate;
-        isSyncEnabled.value = settings.isCloudSyncEnabled;
       });
       return null;
     }, [settingsAsync.value]);
@@ -38,7 +36,7 @@ class CustomizationTab extends HookConsumerWidget {
         barcodeTemplate: barcodeTemplate.value,
         receiptHeader: headerController.text,
         receiptFooter: footerController.text,
-        isCloudSyncEnabled: isCloudAllowed ? isSyncEnabled.value : false,
+        isCloudSyncEnabled: isCloudAllowed,
       );
       await repo.saveSettings(newSettings);
       ref.invalidate(appSettingsProvider);
@@ -82,26 +80,10 @@ class CustomizationTab extends HookConsumerWidget {
               const SizedBox(height: 24),
 
               _buildSectionTitle('مزامنة البيانات'),
-              SwitchListTile(
-                secondary: Icon(
-                  isCloudAllowed ? Icons.cloud_sync_outlined : Icons.lock_outline,
-                  color: isCloudAllowed ? Colors.blue : Colors.orange,
-                ),
-                title: const Text('مزامنة السحاب (Cloud Sync)'),
-                subtitle: Text(
-                  isCloudAllowed
-                      ? 'عند الإيقاف، سيتم الحفظ محلياً فقط (للطوارئ)'
-                      : 'غير متاح في الباقة ${tenant?.effectivePosTier ?? "A"} — يتطلب الباقة C أو التفعيل من السوبر أدمن',
-                ),
-                value: isCloudAllowed ? isSyncEnabled.value : false,
-                onChanged: isCloudAllowed
-                    ? (val) => isSyncEnabled.value = val
-                    : (_) => showTierLockedMessage(
-                          context,
-                          tenant: tenant,
-                          featureName: 'الخزن والمزامنة السحابية',
-                          minimumTier: 'C',
-                        ),
+              ListTile(
+                leading: Icon(isCloudAllowed ? Icons.cloud_sync_outlined : Icons.storage),
+                title: Text(isCloudAllowed ? 'المزامنة السحابية اللحظية' : 'حفظ بيانات النشاط محلياً'),
+                subtitle: Text('يحدد السوبر أدمن وضع المزامنة من باقة الاشتراك'),
               ),
               const SizedBox(height: 24),
               _buildArchivalToggle(ref),

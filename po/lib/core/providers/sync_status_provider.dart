@@ -9,7 +9,6 @@ import '../services/firestore_rest_service.dart';
 import '../models/sync_queue_item.dart';
 import '../services/firebase_rest_auth_service.dart';
 import 'tenant_provider.dart';
-import '../../features/common/data/app_settings_repository.dart';
 
 enum SyncState { synced, syncing, offline, localOnly, error }
 
@@ -48,13 +47,7 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
   bool _needsAnotherPass = false;
   Timer? _retry;
 
-  bool get _canCloudSync {
-    final tenant = ref.read(tenantProvider).value;
-    final settings = ref.read(appSettingsProvider).value;
-    if (tenant == null || !tenant.isPosCloudAllowed) return false;
-    if (settings != null && !settings.isCloudSyncEnabled) return false;
-    return true;
-  }
+  bool get _canCloudSync => ref.read(tenantProvider).value?.isPosCloudAllowed == true;
 
   @override
   SyncStatus build() {
@@ -65,9 +58,8 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
     });
 
     final tenant = ref.watch(tenantProvider).value;
-    final settings = ref.watch(appSettingsProvider).value;
     final cloudAllowed = tenant?.isPosCloudAllowed ?? false;
-    final canSync = cloudAllowed && (settings?.isCloudSyncEnabled ?? true);
+    final canSync = cloudAllowed;
 
     ref.listen(firestoreRestServiceProvider, (_, service) {
       if (service.authToken != null && _canCloudSync) {
@@ -151,10 +143,16 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
         final box = LocalDbService.getBox<SyncQueueItem>('sync_queue');
         if (box.isEmpty) break;
 
-        final items = box.values.toList()
+        final tenantId=ref.read(tenantProvider).value?.id;
+        if(tenantId==null || !_canCloudSync)return;
+        final items = box.values.where((item){
+          final owner=item.data['tenantId'] ?? item.data['_queueTenant'];
+          return owner==tenantId || (owner==null && item.collectionPath=='tenants/'+tenantId);
+        }).toList()
           ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
         for(final item in items) {
+          if(!_canCloudSync || ref.read(tenantProvider).value?.id!=tenantId)return;
           if(item.data['_primaryDone']==true)continue;
           final isCatalog=item.collectionPath.startsWith('catalog/');
           final movements=item.data['_stockMovements'];
@@ -174,6 +172,7 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
         if (!await ref.read(authRestServiceProvider.notifier).ensureSession()) return;
         final backupService=ref.read(firestoreRestServiceProvider);
         for (final item in items) {
+          if(!_canCloudSync || ref.read(tenantProvider).value?.id!=tenantId)return;
           try {
             if(item.collectionPath.startsWith('catalog/')){
               final snapshot=item.data['backup'];
@@ -186,6 +185,7 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
               final data = Map<String, dynamic>.from(item.data);
               final movements = data.remove('_stockMovements');
               data.remove('_primaryDone');
+              data.remove('_queueTenant');
               await backupService.setDocument(
                 item.collectionPath,
                 data,

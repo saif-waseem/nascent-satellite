@@ -1,30 +1,18 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pos_app/core/widgets/barcode_scanner_dialog.dart';
 
-import 'package:pos_app/main.dart';
-
-void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
-
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
-  });
+void main(){
+ testWidgets('barcode reader Enter preserves leading zeroes without a camera',(tester)async{
+   String? value;
+   await tester.pumpWidget(MaterialApp(home:Builder(builder:(context)=>Scaffold(body:TextButton(
+     onPressed:() async {value=await showDialog<String>(context:context,builder:(_)=>const BarcodeScannerDialog());},
+     child:const Text('scan'))))));
+   await tester.tap(find.text('scan'));
+   await tester.pumpAndSettle();
+   await tester.enterText(find.byType(TextField),'001234');
+   await tester.testTextInput.receiveAction(TextInputAction.done);
+   await tester.pumpAndSettle();
+   expect(value,'001234');
+ });
 }

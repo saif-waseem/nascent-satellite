@@ -1,0 +1,189 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+class TemporaryLicenseFailure implements Exception {
+  final int status;
+  TemporaryLicenseFailure(this.status);
+  @override
+  String toString() =>
+      'تعذّر تأكيد استجابة خدمة الترخيص ($status). تحقّق من الباقة المنشورة قبل إعادة المحاولة.';
+}
+
+class SeatDenied implements Exception {
+  final String message;
+  SeatDenied(this.message);
+  @override
+  String toString() => message;
+}
+
+class DeviceSeat {
+  static const _vault = FlutterSecureStorage();
+  static const _service = String.fromEnvironment(
+    'SUPABASE_URL',
+    defaultValue: 'https://axcdhxubqzbzjpbhyvvf.supabase.co',
+  );
+  static const _publishable = String.fromEnvironment(
+    'SUPABASE_ANON_KEY',
+    defaultValue: 'sb_publishable_wVnAoc2K3TewY6Wpb0-D4Q_fX94VBMH',
+  );
+  static final _keys = <String, Future<String>>{};
+  static Future<String> _device(String module) async {
+    final existing = await _vault.read(key: 'seat_key_$module');
+    if (existing != null) return existing;
+    final random = Random.secure();
+    final key = List.generate(
+      32,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    await _vault.write(key: 'seat_key_$module', value: key);
+    return key;
+  }
+
+  static Future<Map<String, dynamic>> _call(
+    Map<String, dynamic> data, {
+    String? firebaseToken,
+  }) async {
+    final retry =
+        firebaseToken != null &&
+        (data['action'] == 'configure' ||
+            ['status', 'begin'].contains(data['op']));
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await _send(data, firebaseToken);
+      } catch (e) {
+        final temporary =
+            e is TimeoutException ||
+            e is SocketException ||
+            e is HttpException ||
+            e is TemporaryLicenseFailure;
+        if (!retry || !temporary || attempt >= 1) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+      }
+    }
+  }
+
+  static Future<Map<String, dynamic>> _send(
+    Map<String, dynamic> data,
+    String? firebaseToken,
+  ) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final request = await client.postUrl(
+        Uri.parse('$_service/functions/v1/device-license'),
+      );
+      request.followRedirects = false;
+      request.headers.contentType = ContentType.json;
+      request.headers.set('apikey', _publishable);
+      if (firebaseToken != null)
+        request.headers.set('x-firebase-token', firebaseToken);
+      request.write(jsonEncode(data));
+      final reply = await request.close().timeout(const Duration(seconds: 15));
+      if ([502, 503, 504].contains(reply.statusCode))
+        throw TemporaryLicenseFailure(reply.statusCode);
+      final result =
+          jsonDecode(
+                await utf8.decoder
+                    .bind(reply)
+                    .join()
+                    .timeout(const Duration(seconds: 12)),
+              )
+              as Map<String, dynamic>;
+      if (reply.statusCode != 200) {
+        switch (result['reason']) {
+          case 'capacity':
+            throw SeatDenied('اكتمل عدد الأجهزة المسموح بها في هذا الاشتراك');
+          case 'revoked':
+            throw SeatDenied('ألغى السوبر أدمن تفعيل هذا الجهاز');
+          case 'inactive':
+            throw SeatDenied('الاشتراك غير منشور أو انتهت صلاحيته');
+          case 'activation':
+            throw SeatDenied('كود تفعيل الجهاز غير صحيح');
+          default:
+            throw StateError(
+              'تعذر الاتصال بخدمة اعتماد الأجهزة (${reply.statusCode})',
+            );
+        }
+      }
+      return result;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<Map<String, dynamic>> transfer(
+    String tenant,
+    String module,
+    Map<String, dynamic> request, {
+    String? ownerToken,
+  }) async {
+    final data = await _call({
+      ...request,
+      'tenant': tenant,
+      'module': module,
+      'action': ownerToken == null ? 'transfer' : 'manageTransfer',
+      if (ownerToken == null)
+        'device': await _keys.putIfAbsent(module, () => _device(module)),
+    }, firebaseToken: ownerToken);
+    if (data['error'] != null)
+      throw StateError('تعذّر نقل الباقة (${data['error']})');
+    return data;
+  }
+
+  static Future<void> configure({
+    required String token,
+    required String tenant,
+    required String module,
+    required String tier,
+    required int capacity,
+    required bool active,
+    required String? code,
+    required DateTime? expiry,
+  }) async {
+    await _call({
+      'action': 'configure',
+      'tenant': tenant,
+      'module': module,
+      'tier': tier,
+      'capacity': capacity,
+      'active': active,
+      'code': code,
+      'expiry': expiry?.toUtc().toIso8601String(),
+    }, firebaseToken: token);
+  }
+
+  static Future<Map<String, dynamic>?> cached(
+    String tenant,
+    String module,
+  ) async {
+    final stored = await _vault.read(key: 'seat/$module/$tenant');
+    return stored == null ? null : jsonDecode(stored) as Map<String, dynamic>;
+  }
+
+  static Future<void> check(String tenant, String module) async {
+    try {
+      await reserve(tenant, module, '');
+    } on SeatDenied {
+      await _vault.delete(key: 'seat/$module/$tenant');
+      rethrow;
+    }
+  }
+
+  static Future<void> reserve(String tenant, String module, String code) async {
+    final device = await _keys.putIfAbsent(module, () => _device(module));
+    final decision = await _call({
+      'action': 'seat',
+      'tenant': tenant,
+      'module': module,
+      'device': device,
+      'code': code,
+    });
+    if (decision['allowed'] != true) throw StateError('لم يتم اعتماد الجهاز');
+    await _vault.write(
+      key: 'seat/$module/$tenant',
+      value: jsonEncode(decision),
+    );
+  }
+}

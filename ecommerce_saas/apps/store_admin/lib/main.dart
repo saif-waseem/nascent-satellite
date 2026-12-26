@@ -1,3 +1,4 @@
+import 'package:gd_health/gd_health.dart';
 import 'dart:io';
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -22,6 +23,7 @@ final localCacheServiceProvider = Provider((ref) => LocalCacheService());
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+    Health.install('admin',2,online:true);
 
   // Initialize Local Cache (Hive)
   final cacheService = LocalCacheService();

@@ -118,7 +118,7 @@ class FirestoreRestService {
 
       final response = isUpdate 
           ? await http.patch(Uri.parse(requestUrl), body: json.encode(firestoreData), headers: _headers)
-          : await http.post(Uri.parse('$baseUrl/${path.split('/').first}?key=$apiKey&documentId=${path.split('/').last}'), body: json.encode(firestoreData), headers: _headers);
+          : await http.post(Uri.parse('$baseUrl/${path.substring(0,path.lastIndexOf('/'))}?key=$apiKey&documentId=${Uri.encodeQueryComponent(path.split('/').last)}'), body: json.encode(firestoreData), headers: _headers);
 
       if (response.statusCode == 401 || response.statusCode == 403) {
         throw PermissionError();
@@ -155,6 +155,19 @@ class FirestoreRestService {
   }
 
   // --- Complex Queries ---
+
+  Future<List<Map<String,dynamic>>> fetchTransferRows(String collection,String tenant) async {
+    if(authToken==null)throw NetworkError();
+    final parent=collection.contains('/')?'/${collection.substring(0,collection.lastIndexOf('/'))}':'';
+    final url='$baseUrl$parent:runQuery?key=$apiKey';
+    final response=await http.post(Uri.parse(url),headers:_headers,body:jsonEncode({'structuredQuery':{
+      'from':[{'collectionId':collection.split('/').last}],
+      'where':{'fieldFilter':{'field':{'fieldPath':'tenantId'},'op':'EQUAL','value':{'stringValue':tenant}}}
+    }})).timeout(const Duration(seconds:60));
+    if(response.statusCode!=200)throw StateError('تعذّر التأكد من سجلات $collection');
+    return [for(final row in jsonDecode(utf8.decode(response.bodyBytes)) as List)
+      if(row['document']!=null)_fromFirestore(row['document'])];
+  }
 
   Future<List<Map<String, dynamic>>> runQuery(String collectionId, Map<String, dynamic> structuredQuery) async {
     final url = 'https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents:runQuery?key=$apiKey';

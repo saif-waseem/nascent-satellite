@@ -1,4 +1,4 @@
-name: pos_app
+name: pos_legacy_shell
 description: "A new Flutter project."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
@@ -16,7 +16,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.9.1+200
+version: 1.10.0+201
 
 environment:
   sdk: ^3.10.4
@@ -30,41 +30,16 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  flutter_localizations:
-    sdk: flutter
-  cloud_firestore: ^6.1.1
-  firebase_auth: ^6.1.3
-  firebase_core: ^4.3.0
-  cloud_functions: ^6.0.7
-  firebase_storage: ^13.0.6
-  flutter_riverpod: ^3.1.0
-  hooks_riverpod: ^3.1.0
-  flutter_hooks: ^0.21.3+1
-  go_router: ^17.0.1
-  intl: ^0.20.2
+  pos_app:
+    path: ../../../po
   shared_models:
-    path: ../../packages/shared_models
-  shared_ui:
-    path: ../../packages/shared_ui
-  shared_preferences: ^2.5.4
-  printing: ^5.13.2
-  pdf: ^3.11.1
-  json_annotation: ^4.9.0
-  uuid: ^4.3.3
-  image_picker: ^1.2.1
-  http: ^1.6.0
-  path: ^1.9.0
-  path_provider: ^2.1.5
-  connectivity_plus: ^7.0.0
-  esc_pos_utils_plus: ^2.0.4
-  windows_printer: ^0.2.1
-  print_bluetooth_thermal: ^1.1.9
-  supabase_flutter: ^2.8.0
-  csv: ^8.0.0
-  file_picker: ^11.0.2
-
+    path: ../../../pa/shared_models
+  shared_preferences: ^2.5.5
+  firebase_core: ^4.9.0
+  cloud_firestore: ^6.1.1
 
 dev_dependencies:
+  fake_cloud_firestore: ^4.4.0
   flutter_test:
     sdk: flutter
   flutter_lints: ^3.0.0
@@ -106,7 +81,5 @@ msix_config:
   publisher: CN=NascentSatellite
   architecture: x64
   identity_name: pos-app
-  msix_version: 1.9.1.0
+  msix_version: 1.10.0.0
   install_certificate: false
-  certificate_path: pos_app_cert.pfx
-  certificate_password: secret

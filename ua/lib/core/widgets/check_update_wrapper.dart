@@ -9,7 +9,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import '../localization/resources/app_strings.dart';
 import '../localization/app_settings_controller.dart';
 
-const int CURRENT_VERSION_CODE = 1; // Increment this with each release
+
 
 class CheckUpdateWrapper extends HookConsumerWidget {
   final Widget child;
@@ -54,7 +54,7 @@ class CheckUpdateWrapper extends HookConsumerWidget {
           }
 
           // Priority 2: If update available, show banner but allow app to run
-          if (update.versionCode > CURRENT_VERSION_CODE && update.isMandatory) {
+          if (update.versionCode > (int.tryParse(packageInfo.buildNumber) ?? 1) && update.isMandatory) {
             return _WithUpdateBanner(update: update, lang: lang, child: child);
           }
 

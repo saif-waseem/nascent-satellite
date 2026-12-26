@@ -1,12 +1,14 @@
 name: store_admin
 description: "A new Flutter project."
 publish_to: "none"
-version: 0.2.0
+version: 0.2.1+3
 
 environment:
   sdk: ^3.10.4
 
 dependencies:
+  gd_health:
+    path: ../gd_health
   cloud_firestore: ^6.5.0
   firebase_auth: ^6.5.0
   firebase_core: ^4.10.0

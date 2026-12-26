@@ -76,7 +76,7 @@ class TierBadgeWidget extends StatelessWidget {
     switch (tier.toUpperCase()) {
       case 'D':
         return const Color(0xFF6A1B9A);
-      case 'C':
+      case 'C_MONTHLY':
         return const Color(0xFF00695C);
       case 'B':
         return const Color(0xFF0277BD);
@@ -90,8 +90,8 @@ class TierBadgeWidget extends StatelessWidget {
     switch (tier.toUpperCase()) {
       case 'D':
         return 'الباقة D • مؤسسات';
-      case 'C':
-        return 'الباقة C • سحابية';
+      case 'C_MONTHLY':
+        return 'الباقة C • شبكة محلية ونسخة شهرية';
       case 'B':
         return 'الباقة B • شبكة محلية';
       case 'A':
@@ -104,7 +104,7 @@ class TierBadgeWidget extends StatelessWidget {
     switch (tier.toUpperCase()) {
       case 'D':
         return Icons.workspace_premium_rounded;
-      case 'C':
+      case 'C_MONTHLY':
         return Icons.cloud_done_rounded;
       case 'B':
         return Icons.lan_rounded;

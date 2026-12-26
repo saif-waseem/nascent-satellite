@@ -17,6 +17,7 @@ class TenantModelAdapter extends TypeAdapter<TenantModel> {
       for (int i = 0; i < numOfFields; i++) reader.readByte(): reader.read(),
     };
     return TenantModel(
+      carsDeviceLimit: (fields[53] as num?)?.toInt() ?? 1,
       id: fields[0] as String,
       name: fields[1] as String,
       adminIds: (fields[2] as List).cast<String>(),
@@ -56,7 +57,9 @@ class TenantModelAdapter extends TypeAdapter<TenantModel> {
   @override
   void write(BinaryWriter writer, TenantModel obj) {
     writer
-      ..writeByte(33)
+      ..writeByte(34)
+      ..writeByte(53)
+      ..write(obj.carsDeviceLimit)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)

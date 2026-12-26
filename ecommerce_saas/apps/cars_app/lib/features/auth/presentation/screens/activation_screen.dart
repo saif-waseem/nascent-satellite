@@ -1,9 +1,10 @@
+import 'package:gd_lan/device_seat.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_models/shared_models.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../../../core/services/cars_license.dart';
 import '../../../../core/providers/tenant_provider.dart';
 import '../../../../core/services/local_db_service.dart';
 import '../../../../core/services/cars_supabase_service.dart';
@@ -17,7 +18,8 @@ class ActivationScreen extends HookConsumerWidget {
     final codeController = useTextEditingController();
     final isLoading = useState(false);
 
-    Future<void> activateWithTenant(TenantModel tenant) async {
+    Future<void> activateWithTenant(TenantModel tenant,String code) async {
+      await DeviceSeat.reserve(tenant.id,'cars',code);
       await LocalDbService.getBox<TenantModel>('tenants').put(tenant.id, tenant);
       if (!context.mounted) return;
       await ref.read(tenantIdProvider.notifier).setTenantId(tenant.id);
@@ -26,7 +28,7 @@ class ActivationScreen extends HookConsumerWidget {
 
     Future<void> activate() async {
       final code = codeController.text.trim();
-      if (code.isEmpty) return;
+      if (code.isEmpty || isLoading.value) return;
 
       isLoading.value = true;
       try {
@@ -38,29 +40,15 @@ class ActivationScreen extends HookConsumerWidget {
           if (!supabaseTenant.hasActiveCarsSubscription || supabaseTenant.carsActivationCode != code) {
             throw const FormatException('اشتراك عقود السيارات غير فعّال أو انتهت صلاحيته');
           }
-          await activateWithTenant(supabaseTenant);
+          await activateWithTenant(supabaseTenant, code);
           return;
         }
 
-        // 2. Fallback: Firebase Firestore SDK
-        try {
-          final query = await FirebaseFirestore.instance
-              .collection('tenants')
-              .where('carsActivationCode', isEqualTo: code)
-              .limit(1)
-              .get();
-
-          if (query.docs.isNotEmpty) {
-            final doc = query.docs.first;
-            final tenantData = {...doc.data().map((k,v)=>MapEntry(k,v is Timestamp?v.toDate():v)), 'id':doc.id};
-            final tenant = TenantModel.fromJson(tenantData);
-
-            if (tenant.hasActiveCarsSubscription && tenant.carsActivationCode == code) {
-              await activateWithTenant(tenant);
-              return;
-            }
-          }
-        } catch (_) {}
+        final tenant = await readCarsLicense(code:code);
+        if (tenant!=null && tenant.hasActiveCarsSubscription && tenant.carsActivationCode==code) {
+          await activateWithTenant(tenant,code);
+          return;
+        }
 
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -73,11 +61,11 @@ class ActivationScreen extends HookConsumerWidget {
       } catch (e) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('خطأ في الاتصال: $e'), backgroundColor: Colors.red),
+            SnackBar(content: Text('تعذر التفعيل: $e'), backgroundColor: Colors.red),
           );
         }
       } finally {
-        isLoading.value = false;
+        if(context.mounted) isLoading.value = false;
       }
     }
 

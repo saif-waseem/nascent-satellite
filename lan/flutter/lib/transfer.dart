@@ -1,0 +1,374 @@
+import 'package:gd_health/gd_health.dart';
+import 'master_setup.dart';
+import 'dart:io';
+import 'dart:convert';
+import 'dart:async';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'device_seat.dart';
+import 'gd_lan.dart';
+
+typedef Rows = List<RecordMap>;
+
+abstract class TransferData {
+  Future<Rows> read(bool cloud);
+  Future<void> save(Rows rows, bool cloud);
+  Future<void> checkPending();
+}
+
+String canonical(dynamic value) {
+  if (value is Map) {
+    final keys = value.keys.cast<String>().toList()..sort();
+    return '{' +
+        keys.map((k) => jsonEncode(k) + ':' + canonical(value[k])).join(',') +
+        '}';
+  }
+  if (value is List) return '[' + value.map(canonical).join(',') + ']';
+  if (value is num && value == value.toInt()) return value.toInt().toString();
+  return jsonEncode(value);
+}
+
+String fingerprint(Rows rows) {
+  final hashes =
+      rows
+          .map((r) => sha256.convert(utf8.encode(canonical(r))).toString())
+          .toList()
+        ..sort();
+  return sha256.convert(utf8.encode(hashes.join())).toString();
+}
+
+bool networkTier(String tier) => tier == 'B' || tier == 'C_MONTHLY';
+
+class TransferPage extends StatefulWidget {
+  final String tenant, module;
+  final RecordMap job;
+  final TransferData data;
+  final Future<void> Function()? onFinished;
+  const TransferPage({
+    super.key,
+    required this.tenant,
+    required this.module,
+    required this.job,
+    required this.data,
+    this.onFinished,
+  });
+  @override
+  State<TransferPage> createState() => _TransferPageState();
+}
+
+class _TransferPageState extends State<TransferPage> {
+  late RecordMap job = widget.job;
+  String get source => job['source'];
+  String get target => job['target'];
+  String message = '';
+  bool busy = false, done = false;
+  double? progress;
+  Rows? prepared;
+  Future<RecordMap> call(String op, [RecordMap? extra]) => DeviceSeat.transfer(
+    widget.tenant,
+    widget.module,
+    {'id': job['id'], 'op': op, ...?extra},
+  );
+  Future<Rows> master([Rows? rows]) async {
+    if (!Platform.isWindows ||
+        !RegExp(
+          r'^[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*$',
+        ).hasMatch(widget.tenant))
+      throw StateError('أكمل النقل من الحاسبة الرئيسية على Windows');
+    final root = File(Platform.resolvedExecutable).parent.path + '/master';
+    final config = File(
+      '${Platform.environment['LOCALAPPDATA']}/GD ART/LAN/${widget.tenant}/server.json',
+    );
+    if (!config.existsSync())
+      throw StateError('أعدّ الرئيسية أولاً من إدارة الأجهزة');
+    final tmp = await (await getApplicationSupportDirectory()).createTemp(
+      'tier-',
+    );
+    final output = File('${tmp.path}/result.json');
+    try {
+      final process = await Process.start('$root/node.exe', [
+        '$root/transfer.mjs',
+        config.path,
+        widget.module,
+        rows == null ? 'export' : 'import',
+        output.path,
+      ]);
+      final errors = process.stderr.transform(utf8.decoder).join();
+      if (rows != null)
+        process.stdin.add(
+          utf8.encode(jsonEncode({'tenant': widget.tenant, 'rows': rows})),
+        );
+      await process.stdin.close();
+      if (await process.exitCode != 0) {
+        debugPrint(await errors);
+        throw StateError('تعذر نقل قاعدة الرئيسي. راجع التعارضات قبل المتابعة');
+      }
+      return (jsonDecode(await output.readAsString()) as List)
+          .cast<RecordMap>();
+    } finally {
+      await tmp.delete(recursive: true);
+    }
+  }
+
+  Future<Rows> read(String tier) =>
+      networkTier(tier) ? master() : widget.data.read(tier == 'D');
+  @override
+  void didUpdateWidget(covariant TransferPage old) {
+    super.didUpdateWidget(old);
+    if (old.job != widget.job && !busy) job = widget.job;
+  }
+
+  Future<void> run(Future<void> Function() operation) async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      message = '';
+    });
+    try {
+      await operation();
+    } catch (e) {
+      Health.record('sync');
+      message = e.toString();
+    } finally {
+      if (mounted)
+        setState(() {
+          busy = false;
+          progress = null;
+        });
+    }
+  }
+
+  Future<void> ready() async {
+    await widget.data.checkPending();
+    if (source == 'D') {
+      final local = await read('A');
+      final cloud = {
+        for (final row in await read('D')) (row['collection'], row['id']): row,
+      };
+      for (final row in local) {
+        if (canonical(cloud[(row['collection'], row['id'])]) !=
+            canonical(row)) {
+          throw StateError(
+            'يوجد سجل محلي غير مطابق للسحابة: ${row['collection']} · ${row['id']}. راجع المزامنة قبل النقل.',
+          );
+        }
+      }
+    }
+    if (networkTier(source)) {
+      final session = await LanSession.open(widget.tenant, widget.module);
+      await session.refresh();
+      if (session.drafts.isNotEmpty)
+        throw StateError('راجع المسودات وأكملها قبل النقل');
+    }
+    job = await call('ready');
+  }
+
+  Future<void> setup() async {
+    message = await openMasterSetup(widget.tenant, widget.module);
+  }
+
+  Future<void> preview() async {
+    if (networkTier(source) || networkTier(target)) {
+      if (Platform.isWindows && !masterConfigured(widget.tenant)) {
+        await setup();
+        return;
+      }
+      await master();
+    }
+    final data = await read(source);
+    if (data.isEmpty) {
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('لم يُعثر على أي سجل'),
+          content: const Text(
+            'تابع فقط إذا كان الاشتراك جديداً وفارغاً بالفعل. وإلا راجع الجهاز المختار والمزامنة.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('رجوع'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('تأكيد اشتراك فارغ'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    final choice = await call('select');
+    if (choice['selected'] != true)
+      throw StateError('انتظر اعتماد جميع الأجهزة أو أكمل من الجهاز المختار');
+    job = choice;
+    prepared = data;
+  }
+
+  Future<void> finish() async {
+    final rows = prepared!;
+    await widget.data.checkPending();
+    final current = await call('status');
+    if (current['id'] != job['id'] ||
+        current['selected'] != true ||
+        current['remaining'] != 0)
+      throw StateError('تغيرت حالة الأجهزة، حدّث الطلب أولاً');
+    final signature = fingerprint(rows);
+    if (fingerprint(await read(source)) != signature)
+      throw StateError('تغيّرت بيانات المصدر. أعد المعاينة');
+    final root = await getApplicationSupportDirectory();
+    final backup = File(
+      '${root.path}/transfer-${job['id']}-$signature.json.gz',
+    );
+    final ordered = rows.toList()
+      ..sort(
+        (a, b) => canonical([
+          a['collection'],
+          a['id'],
+        ]).compareTo(canonical([b['collection'], b['id']])),
+      );
+    final bytes = gzip.encode(utf8.encode(canonical(ordered)));
+    await backup.writeAsBytes(bytes, flush: true);
+    if (fingerprint(
+          (jsonDecode(utf8.decode(gzip.decode(await backup.readAsBytes())))
+                  as List)
+              .cast<RecordMap>(),
+        ) !=
+        signature)
+      throw StateError('تعذّر تأكيد النسخة المحلية');
+    var parts = 0;
+    if (source == 'D') {
+      final encoded = base64Encode(bytes);
+      if (encoded.length > 512 * 240000)
+        throw StateError('حجم النسخة يتجاوز حد الأرشيف. لم تتغير الباقة');
+      for (int start = 0; start < encoded.length; start += 240000) {
+        final chunk = encoded.substring(
+          start,
+          (start + 240000).clamp(0, encoded.length),
+        );
+        final response = await call('part', {'seq': parts, 'payload': chunk});
+        if (response['payload'] != chunk)
+          throw StateError('تغيّر الأرشيف. ألغِ طلب النقل وأعده');
+        parts++;
+        if (mounted)
+          setState(() => progress = (start + chunk.length) / encoded.length);
+      }
+    }
+    if (networkTier(target)) {
+      if (!networkTier(source)) await master(rows);
+    } else {
+      await widget.data.save(rows, target == 'D');
+    }
+    if (signature != fingerprint(await read(target)))
+      throw StateError('الأعداد أو الأرصدة غير متطابقة. بقيت الباقة السابقة');
+    if (signature != fingerprint(await read(source)))
+      throw StateError(
+        'تغيرت بيانات المصدر أثناء النقل. راجع السجلات قبل المتابعة',
+      );
+    final result = await call('finish', {'verified': true, 'parts': parts});
+    if (result['completed'] != true) throw StateError('تحقق من حالة الطلب');
+    done = true;
+    message =
+        'اكتمل التحقق من النقل. حدّث الترخيص للمتابعة.' +
+        (result['retainUntil'] == null
+            ? ''
+            : ' نسخة الاسترجاع متاحة حتى ${result['retainUntil']}');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const labels = {
+      'products': 'المنتجات',
+      'categories': 'التصنيفات',
+      'sales': 'فواتير البيع',
+      'purchases': 'المشتريات',
+      'customers': 'العملاء',
+      'suppliers': 'المورّدون',
+      'debts': 'حركات الديون',
+      'expenses': 'المصروفات',
+      'staff': 'الموظفون',
+      'contracts': 'العقود',
+    };
+    final counts = <String, int>{};
+    for (final row in prepared ?? <RecordMap>[]) {
+      final key = row['collection'] as String;
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    return Scaffold(
+      appBar: AppBar(title: const Text('نقل بيانات الاشتراك')),
+      body: ListView(
+        padding: const EdgeInsets.all(22),
+        children: [
+          Text(
+            'من ${source.replaceAll('_MONTHLY', '')} إلى ${target.replaceAll('_MONTHLY', '')}',
+          ),
+          const Text(
+            'أوقف البيع على جميع الأجهزة إلى حين اكتمال النقل. اختر جهازاً واحداً لإتمامه بعد مراجعة الأرصدة.',
+          ),
+          if (source == 'D')
+            const Text('تُحفظ نسخة الاسترجاع السحابية شهرين من نجاح النقل.'),
+          if (!busy && !done) ...[
+            if ((networkTier(source) || networkTier(target)) &&
+                Platform.isWindows)
+              TextButton(
+                onPressed: () => run(setup),
+                child: Text(
+                  masterConfigured(widget.tenant)
+                      ? 'إدارة الحاسبة الرئيسية'
+                      : 'إعداد الحاسبة الرئيسية',
+                ),
+              ),
+            if (masterConfigured(widget.tenant) &&
+                (networkTier(source) || networkTier(target)) &&
+                job['remaining'] == 0 &&
+                prepared == null)
+              const Text(
+                'إعدادات الرئيسي محفوظة. تابع باختيار هذا الجهاز ومعاينة البيانات.',
+              ),
+            if (job['ready'] != true)
+              FilledButton(
+                onPressed: () => run(ready),
+                child: const Text('فحص المعلّقات وتأكيد جاهزية هذا الجهاز'),
+              )
+            else if (job['remaining'] == 0 &&
+                (job['claimed'] != true || job['selected'] == true))
+              OutlinedButton(
+                onPressed: () => run(preview),
+                child: const Text('اختيار هذا الجهاز ومعاينة البيانات'),
+              )
+            else
+              Text(
+                'أجهزة تنتظر التأكيد: ${job['remaining']} · أكمل من الجهاز الرئيسي',
+              ),
+            TextButton(
+              onPressed: () => run(() async {
+                final update = await call('status');
+                if (update['pending'] == true) {
+                  job = update;
+                } else {
+                  done = true;
+                  message = 'انتهى الطلب. حدّث الترخيص.';
+                }
+              }),
+              child: const Text('تحديث الحالة'),
+            ),
+            if (prepared != null) ...[
+              for (final entry in counts.entries)
+                Text('${labels[entry.key] ?? entry.key}  ${entry.value}'),
+              FilledButton(
+                onPressed: () => run(finish),
+                child: const Text('حفظ نسخة أمان ونقل البيانات والتحقق منها'),
+              ),
+            ],
+          ],
+          if (busy) LinearProgressIndicator(value: progress),
+          Text(message),
+          if(done && !busy && widget.onFinished!=null)
+            FilledButton(onPressed:()=>run(widget.onFinished!),child:const Text('تحديث الترخيص والمتابعة')),
+        ],
+      ),
+    );
+  }
+}

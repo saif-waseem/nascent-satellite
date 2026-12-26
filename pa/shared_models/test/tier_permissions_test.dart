@@ -39,13 +39,15 @@ void main() {
       expect(tierAWithStaleFlags.isPosVideoGenAllowed, isFalse);
     });
 
-    test('Tier B enables LAN sync only, Tier C enables cloud/excel/video, Tier D enables all', () {
+    test('Tier B ignores stale cloud flags; legacy C inherits D and preserves device limits', () {
       final tierB = TenantModel(
         id: 't-b',
         name: 'Tier B Store',
         adminIds: const ['u1'],
         createdAt: DateTime(2026, 1, 1),
         posTier: 'B',
+        posDeviceLimit: 5,
+        posCloudBackupEnabled: true,
       );
       expect(tierB.effectivePosDeviceLimit, 5);
       expect(tierB.isPosLanAllowed, isTrue);
@@ -54,15 +56,23 @@ void main() {
       expect(tierB.isPosMultiBranchAllowed, isFalse);
 
       final tierC = tierB.copyWith(posTier: 'C');
-      expect(tierC.effectivePosDeviceLimit, 10);
+      expect(tierC.effectivePosTier, 'D');
+      expect(tierC.effectivePosDeviceLimit, 5);
+      expect(tierC.copyWith(carsTier: 'C').effectiveCarsTier, 'D');
+      expect(tierC.toJson()['posTier'], 'D');
+      final independent = tierC.copyWith(carsTier: 'C', carsDeviceLimit: 2);
+      expect(independent.toJson()['carsTier'], 'D');
+      expect(TenantModel.fromJson(independent.toJson()).carsDeviceLimit, 2);
+      expect(independent.effectivePosDeviceLimit, 5);
       expect(tierC.isPosLanAllowed, isTrue);
       expect(tierC.isPosCloudAllowed, isTrue);
       expect(tierC.isPosExcelAllowed, isTrue);
       expect(tierC.isPosVideoGenAllowed, isTrue);
-      expect(tierC.isPosMultiBranchAllowed, isFalse);
+      expect(tierC.isPosMultiBranchAllowed, isTrue);
 
       final tierD = tierB.copyWith(posTier: 'D');
-      expect(tierD.effectivePosDeviceLimit, -1);
+      expect(tierD.effectivePosDeviceLimit, 5);
+      expect(tierD.copyWith(posDeviceLimit: 1).effectivePosDeviceLimit, 1);
       expect(tierD.isPosCloudAllowed, isTrue);
       expect(tierD.isPosMultiBranchAllowed, isTrue);
     });

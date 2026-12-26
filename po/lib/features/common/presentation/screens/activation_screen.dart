@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
-import '../../../../core/providers/tenant_provider.dart';
 import '../../../../core/services/pos_activation_service.dart';
 
 class ActivationScreen extends HookConsumerWidget {
@@ -25,7 +24,7 @@ class ActivationScreen extends HookConsumerWidget {
       try {
         await activateCashier(ref, code);
       } catch (e) {
-        final msg = e is FormatException ? e.message : 'تعذّر التفعيل. تحقق من الاتصال وحاول مجددًا.';
+        final msg = activationMessage(e);
         if (context.mounted) {
           errorMessage.value = msg;
           ScaffoldMessenger.of(context).showSnackBar(
@@ -83,6 +82,7 @@ class ActivationScreen extends HookConsumerWidget {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     prefixIcon: const Icon(Icons.key),
+                    errorMaxLines: 4,
                     errorText: errorMessage.value,
                   ),
                   onChanged: (_) {

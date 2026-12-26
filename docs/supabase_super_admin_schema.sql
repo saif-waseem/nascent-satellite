@@ -28,8 +28,8 @@ CREATE TABLE IF NOT EXISTS public.tenants (
     cars_expiry_date TIMESTAMP WITH TIME ZONE,
     cars_activation_code TEXT,
     
-    -- POS Tiers & Limits (A = Free/Offline, B = LAN, C = Cloud Backup, D = Enterprise)
-    pos_tier TEXT DEFAULT 'A' CHECK (pos_tier IN ('A', 'B', 'C', 'D')),
+    -- POS Tiers & Limits (A = paid local, B = LAN, C_MONTHLY = LAN and monthly backup, legacy C = D)
+    pos_tier TEXT DEFAULT 'A' CHECK (pos_tier IN ('A', 'B', 'C', 'C_MONTHLY', 'D')),
     pos_device_limit INTEGER DEFAULT 1,
     
     -- Free Trial & Grace Period

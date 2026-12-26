@@ -1,3 +1,4 @@
+import 'package:gd_lan/gd_lan.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:uuid/uuid.dart';
@@ -37,6 +38,7 @@ class ProductRepository {
     _ref.read(productStockVersionProvider.notifier).increment();
   }
 
+  bool _onLan(String id) => id.isNotEmpty && id != 'local_default' && LocalDbService.getBox<TenantModel>('tenants').get(id)?.usesPosLanMaster == true;
   final _refreshes = <String,Future<List<ProductModel>>>{};
 
   Future<List<ProductModel>> getProducts(String tenantId, {int limit = 50}) =>
@@ -44,6 +46,10 @@ class ProductRepository {
           .whenComplete(() { _refreshes.remove(tenantId); }));
 
   Future<List<ProductModel>> _refreshProducts(String tenantId) async {
+    if(_onLan(tenantId)){
+      final lan=await LanSession.open(tenantId,'pos');
+      return lan.rows('products').map((r)=>ProductModel.fromJson(Map<String,dynamic>.from(r['body']))).where((p)=>!p.isArchived).toList()..sort((a,b)=>a.name.compareTo(b.name));
+    }
     // 1. Return cached products first for immediate UI update
     final cached = _box.values.where((p) => p.tenantId == tenantId && !p.isArchived).toList();
     cached.sort((a, b) => a.name.compareTo(b.name));
@@ -208,6 +214,10 @@ class ProductRepository {
       tenantId: tenantId,
     );
     
+    if(_onLan(tenantId)){
+      final lan=await LanSession.open(tenantId,'pos');
+      await lan.setBody('products',productId,updatedProduct.toJson());
+    }
     final previous = _box.get(productId);
     if(!LocalDbService.storesOnlyLocally(tenantId)) await _queueCatalog(tenantId,productId,previous,updatedProduct,undoExpected:undoExpected);
     // Always save to local first
@@ -243,6 +253,11 @@ class ProductRepository {
   }
 
   Future<void> deleteProduct(String tenantId, String productId, {bool permanent = false}) async {
+    if(_onLan(tenantId)){
+      final lan=await LanSession.open(tenantId,'pos');
+      final row=lan.body('products',productId);
+      if(row!=null) await lan.setBody('products',productId,permanent?null:{...row,'isArchived':true});
+    }
     final previous=_box.get(productId);
     if(previous==null || previous.tenantId!=tenantId)return;
     if(!LocalDbService.storesOnlyLocally(tenantId))await _queueCatalog(tenantId,productId,previous,permanent?null:previous.copyWith(isArchived:true));
@@ -445,6 +460,10 @@ class ProductRepository {
       expiryDate: BatchInventoryHelper.earliestValidExpiry(draftProduct) ?? product.expiryDate,
     );
     
+    if(_onLan(tenantId)){
+      final lan=await LanSession.open(tenantId,'pos');
+      await lan.setBody('products',productId,updatedProduct.toJson());
+    }
     if(!LocalDbService.storesOnlyLocally(tenantId) && (!invoiceMovement || product.variants.isNotEmpty)){
       await _queueCatalog(tenantId,productId,product,updatedProduct);
       await _box.put(productId,updatedProduct);

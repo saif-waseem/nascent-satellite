@@ -1,3 +1,4 @@
+import 'package:gd_health/gd_health.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:store_admin/features/shared/providers.dart';
@@ -460,18 +461,9 @@ class _AdminOrdersScreenState extends ConsumerState<_AdminOrdersScreenContent> {
       // Refresh to ensure stream catches it if local state lags
       ref.invalidate(adminOrdersProvider);
 
-      // Send OneSignal notification
-      try {
-        final tenant = ref.read(tenantProvider).value;
-        await ref.read(notificationServiceProvider).sendOneSignalNotification(
-          tenantId: order.tenantId,
-          title: 'Order $tracking',
-          body: 'Your order #${order.id} is now $tracking.',
-          storeName: tenant?.name,
-          logoUrl: tenant?.logoUrl,
-        );
-      } catch (_) {}
+      // The order update atomically marks only the buyer's notification feed.
     } catch (e) {
+      Health.record('sync');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error updating status: $e'), backgroundColor: Colors.red));
       }

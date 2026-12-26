@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:gd_lan/device_seat.dart';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -15,6 +16,21 @@ class Issuer extends FirestoreRestService {
 }
 
 void main() {
+  test('saved tenant never overrides the issuer or switches silently', () async {
+    expect(await approveCashierTarget(null, 'store name', null), isTrue);
+    expect(await approveCashierTarget('store name', 'store name', null), isTrue);
+    await expectLater(approveCashierTarget('old', 'store name', null), throwsFormatException);
+    for(final choice in [true,false]) {
+      expect(await approveCashierTarget('old', 'store name', (a,b) async {
+        expect([a,b], ['old','store name']);
+        return choice;
+      }),choice);
+    }
+  });
+  test('device limits are distinguishable from network failures', () {
+    expect(activationMessage(SeatDenied('capacity')), 'capacity');
+    expect(activationMessage(const FormatException('bad input')), 'bad input');
+  });
   final issued = {
     'id': 'test',
     'name': 'Store',

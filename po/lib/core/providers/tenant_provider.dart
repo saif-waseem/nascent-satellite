@@ -1,3 +1,4 @@
+import 'package:gd_lan/device_seat.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,7 +16,7 @@ class TenantIdNotifier extends Notifier<String> {
   String build() {
     final prefs = ref.watch(sharedPreferencesProvider);
     final id = prefs.getString('tenant_id') ?? '';
-    return id == 'local_default' ? '' : id;
+    return const ['local_default','demo','local_store'].contains(id) ? '' : id;
   }
 
   Future<void> setTenantId(String id) async {
@@ -40,7 +41,10 @@ final tenantProvider = FutureProvider<TenantModel?>((ref) async {
   final restService = ref.watch(firestoreRestServiceProvider);
   // Local first
   final box = LocalDbService.getBox<TenantModel>('tenants');
-  final localTenant = box.get(tenantId);
+  final saved = box.get(tenantId);
+  final localTenant = saved?.withDevicePlan('pos',await DeviceSeat.cached(tenantId,'pos'));
+  if(localTenant!=null && saved!=localTenant) await box.put(tenantId,localTenant);
+  if(!ref.mounted)return null;
   
   if (localTenant != null) {
     // Background update
@@ -52,7 +56,9 @@ final tenantProvider = FutureProvider<TenantModel?>((ref) async {
   try {
     final data = await restService.getDocument('tenants/$tenantId');
     if (data == null) return null;
-    final t = TenantModel.fromJson(data);
+    final raw = TenantModel.fromJson(data);
+    if(raw.id!=tenantId)throw StateError('Tenant mismatch');
+    final t = raw.withDevicePlan('pos',await DeviceSeat.cached(tenantId,'pos'));
     await box.put(t.id, t);
     return t;
   } catch (e) {
@@ -67,7 +73,9 @@ Future<void> _updateTenantFromNetwork(Ref ref, String tenantId, Box<TenantModel>
     final restService = ref.read(firestoreRestServiceProvider);
     final data = await restService.getDocument('tenants/$tenantId');
     if (data != null) {
-      final t = TenantModel.fromJson(data);
+      final raw = TenantModel.fromJson(data);
+    if(raw.id!=tenantId)throw StateError('Tenant mismatch');
+    final t = raw.withDevicePlan('pos',await DeviceSeat.cached(tenantId,'pos'));
       if (!ref.mounted) return;
       await box.put(t.id, t);
       if (local != t && ref.mounted) {

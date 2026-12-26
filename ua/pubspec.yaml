@@ -1,12 +1,14 @@
 name: user_app
 description: "A new Flutter project."
 publish_to: "none"
-version: 0.1.0
+version: 0.1.1+2
 
 environment:
   sdk: ^3.10.4
 
 dependencies:
+  gd_health:
+    path: ../gd_health
   collection: ^1.19.0
   cloud_firestore: ^6.5.0
   firebase_auth: ^6.5.0

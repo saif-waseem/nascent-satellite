@@ -1,3 +1,4 @@
+import 'package:gd_health/gd_health.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'dart:io' as io;
@@ -136,6 +137,7 @@ class MediaSyncNotifier extends Notifier<MediaSyncState> {
         }
       }
     } catch (e) {
+      Health.record('sync');
       state = state.copyWith(lastError: e.toString());
     } finally {
       state = state.copyWith(isSyncing: false);

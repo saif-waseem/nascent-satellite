@@ -20,7 +20,7 @@ class CarContractPrintPreview extends ConsumerWidget {
     final date = contract.createdAt;
     final dateStr = '${date.year}/${date.month.toString().padLeft(2, '0')}/${date.day.toString().padLeft(2, '0')}';
     final timeStr = '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
-    final serial = contract.id.length > 6 ? contract.id.substring(contract.id.length - 6) : contract.id;
+    final serial = contract.contractNumber ?? (contract.id.length > 6 ? contract.id.substring(contract.id.length - 6) : contract.id);
     
     String formatNumber(double num) {
       return num.toStringAsFixed(0).replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]},');

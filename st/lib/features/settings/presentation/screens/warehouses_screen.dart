@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:store_admin/features/shared/providers.dart';
-import 'package:store_admin/core/localization/resources/app_strings.dart';
 import 'package:store_admin/core/localization/app_settings_controller.dart';
 
 class WarehousesScreen extends HookConsumerWidget {
@@ -435,16 +434,6 @@ class WarehousesScreen extends HookConsumerWidget {
                             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
                           ),
                           onPressed: () async {
-                            final multiAllowed = tenant?.isPosMultiBranchAllowed ?? false;
-                            if (!multiAllowed && data.isNotEmpty) {
-                              showTierLockedMessage(
-                                context,
-                                tenant: tenant,
-                                featureName: 'تعدد الفروع والمخازن',
-                                minimumTier: 'D',
-                              );
-                              return;
-                            }
                             if (controller.text.trim().isNotEmpty) {
                               await ref.read(adminFirestoreServiceProvider).addWarehouse(
                                 tenantId,
@@ -455,11 +444,7 @@ class WarehousesScreen extends HookConsumerWidget {
                               controller.clear();
                             }
                           },
-                          icon: Icon(
-                            ((tenant?.isPosMultiBranchAllowed ?? false) || data.isEmpty)
-                                ? Icons.add
-                                : Icons.lock_outline,
-                          ),
+                          icon: const Icon(Icons.add),
                           label: Text(lang == 'ar' ? 'إضافة' : 'Add'),
                         ),
                       ],

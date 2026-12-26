@@ -1,3 +1,7 @@
+import 'package:gd_health/gd_health.dart';
+import 'features/cars/data/car_contracts_repository.dart';
+import 'package:gd_lan/seat_guard.dart';
+import 'package:gd_lan/lan_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,6 +17,7 @@ import 'firebase_options.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+    Health.install('cars',6,online:false);
   await LocalDbService.init();
 
   // Initialize Supabase SQL Database (New Architecture)
@@ -67,7 +72,10 @@ class AppRoot extends HookConsumerWidget {
         if (tenant == null || !tenant.hasActiveCarsSubscription) {
           return const ActivationScreen();
         }
-        return const CarsDashboardScreen();
+        return SeatGuard(refreshPlan:(){if(ref.context.mounted)ref.invalidate(tenantProvider);},transferData:CarTransfer(ref.watch(carContractsRepositoryProvider),tenant.id,tenant.effectiveCarsTier),key:ValueKey(tenant.id),tenant:tenant.id,module:'cars',tier:tenant.effectiveCarsTier,
+          child:tenant.usesCarsLanMaster
+            ? LanGate(monthly:tenant.effectiveCarsTier=='C_MONTHLY',key:ValueKey(tenant.id),tenant:tenant.id,module:'cars',child:const CarsDashboardScreen())
+            : const CarsDashboardScreen());
       },
       loading: () => const Scaffold(body: Center(child: CircularProgressIndicator())),
       error: (e, _) => const ActivationScreen(),

@@ -1,3 +1,5 @@
+import 'package:gd_lan/local_books.dart';
+import '../../../core/providers/tenant_provider.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_models/shared_models.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -12,10 +14,12 @@ class SupplierRepository {
   FirestoreRestService get _restService => _ref.read(firestoreRestServiceProvider);
 
   SupplierRepository(this._ref);
+  String? get localTenant => _ref.read(tenantProvider).value?.usesPosLanMaster == true?_ref.read(tenantIdProvider):null;
 
   Box<SupplierModel> get _supplierBox => LocalDbService.getBox<SupplierModel>('suppliers');
 
   Future<List<SupplierModel>> getSuppliers(String tenantId) async {
+    if(tenantId==localTenant){return LocalBooks(tenantId).list('suppliers',SupplierModel.fromJson);}
     final cached = _supplierBox.values.where((s) => s.tenantId == tenantId).toList()
       ..sort((a, b) => a.name.compareTo(b.name));
     
@@ -49,6 +53,7 @@ class SupplierRepository {
   }
 
   Future<void> addSupplier(String tenantId, SupplierModel supplier) async {
+    if(tenantId==localTenant){await LocalBooks(tenantId).save('suppliers',supplier.id,supplier.toJson());return;}
     final id = supplier.id.isEmpty ? DateTime.now().millisecondsSinceEpoch.toString() : supplier.id;
     final finalSupplier = supplier.copyWith(id: id, tenantId: tenantId);
     
@@ -64,6 +69,7 @@ class SupplierRepository {
   }
 
   Future<void> updateSupplier(String tenantId, SupplierModel supplier) async {
+    if(tenantId==localTenant){await LocalBooks(tenantId).save('suppliers',supplier.id,supplier.toJson());return;}
     await _supplierBox.put(supplier.id, supplier);
 
     if (LocalDbService.storesOnlyLocally(tenantId)) return;
@@ -76,6 +82,7 @@ class SupplierRepository {
   }
 
   Future<void> deleteSupplier(String tenantId, String supplierId) async {
+    if(tenantId==localTenant){await LocalBooks(tenantId).remove('suppliers',supplierId);return;}
     await _supplierBox.delete(supplierId);
 
     if (LocalDbService.storesOnlyLocally(tenantId)) return;
@@ -88,6 +95,7 @@ class SupplierRepository {
   }
 
   Future<SupplierModel?> getSupplier(String tenantId, String supplierId) async {
+    if(tenantId==localTenant){return LocalBooks(tenantId).get('suppliers',supplierId,SupplierModel.fromJson);}
     final cached = _supplierBox.get(supplierId);
     if (cached != null) return cached;
 
@@ -104,4 +112,3 @@ class SupplierRepository {
     }
   }
 }
-

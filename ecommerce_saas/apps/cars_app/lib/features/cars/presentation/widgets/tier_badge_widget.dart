@@ -59,7 +59,7 @@ class TierBadgeWidget extends HookConsumerWidget {
     switch (tier.toUpperCase()) {
       case 'D':
         return const Color(0xFF6A1B9A); // Deep Purple
-      case 'C':
+      case 'C_MONTHLY':
         return const Color(0xFF00695C); // Teal Gold
       case 'B':
         return const Color(0xFF0277BD); // Light Blue
@@ -73,8 +73,8 @@ class TierBadgeWidget extends HookConsumerWidget {
     switch (tier.toUpperCase()) {
       case 'D':
         return 'الباقة D • مؤسسات';
-      case 'C':
-        return 'الباقة C • سحابية';
+      case 'C_MONTHLY':
+        return 'الباقة C • شبكة محلية ونسخة شهرية';
       case 'B':
         return 'الباقة B • شبكة محلية';
       case 'A':
@@ -87,7 +87,7 @@ class TierBadgeWidget extends HookConsumerWidget {
     switch (tier.toUpperCase()) {
       case 'D':
         return '👑';
-      case 'C':
+      case 'C_MONTHLY':
         return '💎';
       case 'B':
         return '⚡';
@@ -199,9 +199,9 @@ class TierBadgeWidget extends HookConsumerWidget {
                 _featureItem('تسجيل وعرض وطباعة العقود بالكامل', true),
                 _featureItem('قاعدة بيانات محلية تعمل 100% بدون إنترنت', true),
                 _featureItem('استيراد وتصدير إكسل (CSV)', tenant.isCarsExcelAllowed),
-                _featureItem('المزامنة السحابية وقواعد Supabase SQL', tier == 'C' || tier == 'D'),
-                _featureItem('النسخ الاحتياطي السحابي التلقائي', tier == 'C' || tier == 'D'),
-                _featureItem('فروع متعددة وأجهزة غير محدودة', tier == 'D'),
+                _featureItem('المزامنة السحابية وقواعد Supabase SQL', tier == 'D'),
+                _featureItem('النسخ الاحتياطي السحابي التلقائي', tier == 'D'),
+                _featureItem('فروع متعددة', tier == 'D'),
 
                 const SizedBox(height: 20),
 

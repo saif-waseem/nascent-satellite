@@ -1,3 +1,4 @@
+import 'package:gd_health/order_alerts.dart';
 import 'dart:async';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -68,15 +69,15 @@ class TenantAuthNotifier extends Notifier<TenantAuthState> {
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getString('tenant_id');
     
-    if (saved == null || saved.isEmpty) {
-      // For Dar London specific build, default to 'landan'
-      await setTenant('landan');
+    if (saved == null || saved.isEmpty || (saved=='landan' && prefs.getString('orders_verified')!=saved)) {
+      await clearTenant();
       return;
     }
 
     try {
       // Stream for real-time updates but we just need the first value for initial verification
       final tenant = await ref.read(adminFirestoreServiceProvider).getTenant(saved).first;
+      if(tenant!=null&&tenant.isActive)await prefs.setString('orders_verified',saved);
       
       if (tenant == null || !tenant.isActive) {
         await clearTenant();
@@ -99,6 +100,7 @@ class TenantAuthNotifier extends Notifier<TenantAuthState> {
   Future<void> setTenant(String id) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('tenant_id', id);
+    await prefs.setString('orders_verified',id);
     state = state.copyWith(
       tenantId: id,
       status: TenantAuthStatus.authenticated,
@@ -108,6 +110,8 @@ class TenantAuthNotifier extends Notifier<TenantAuthState> {
   Future<void> clearTenant() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('tenant_id');
+    await prefs.remove('orders_verified');
+    await OrderAlerts.watch('');
     state = TenantAuthState(status: TenantAuthStatus.unauthenticated);
   }
 }

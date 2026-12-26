@@ -1,3 +1,4 @@
+import 'package:shared_models/shared_models.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:super_admin/core/services/super_admin_firestore_service.dart';
@@ -29,10 +30,15 @@ void main() {
       expect(log['tenantId'], doc.id);
       expect(log.containsKey('activationCode'), false);
       expect((await doc.collection('activation_logs').get()).docs, isEmpty);
-      await service.permanentlyActivateCars(doc.id, 'CAR-PERM');
-      await service.permanentlyActivateCars(doc.id, 'CAR-PERM');
-      expect((await db.collection('activation_logs').get()).docs.length, 2);
-      expect((await doc.get()).data()!['carsExpiryDate'], isNull);
+      final old=TenantModel.fromJson({...data,'id':doc.id});
+      Future<void> reduce()=>service.changeSubscription(old,'cars',tier:'D',limit:1,delta:-4,excel:false,branches:false,grace:0);
+      await reduce();
+      expect(DateTime.parse((await doc.get()).data()!['carsExpiryDate']),DateTime.utc(2099,1,7));
+      await expectLater(reduce(),throwsStateError);
+      expect((await db.collection('activation_logs').get()).docs.length,2);
+      await doc.update({'carsExpiryDate':null});
+      await service.activateCarsModule(doc.id,'CAR-TEST',30);
+      expect((await doc.get()).data()!['carsExpiryDate'],isNotNull);
     },
   );
 }

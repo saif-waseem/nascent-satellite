@@ -92,6 +92,12 @@ jobs:
           flutter pub get
           flutter build windows --release --no-tree-shake-icons
 
+      - name: Prepare LAN runtime
+        if: matrix.dir == 'po'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.20.0"
+
       - name: Package Windows Zip
         shell: pwsh
         working-directory: ${{ matrix.dir }}
@@ -106,6 +112,7 @@ jobs:
           }
           if ($found) {
             Write-Host "Packaging from: $found"
+            if ("${{ matrix.dir }}" -eq "po") { & ../scripts/Add-WindowsMaster.ps1 -ReleaseDirectory $found }
             Compress-Archive -Path "$found\*" -DestinationPath "${{ matrix.name }}-windows.zip" -Force
           } else {
             Write-Error "Could not find build output directory!"

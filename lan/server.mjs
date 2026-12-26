@@ -1,0 +1,79 @@
+import https from 'node:https';
+import { readFileSync } from 'node:fs';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { LanStore, Conflict } from './store.mjs';
+
+import { metadata, status, remote, uploadDue } from './monthly.mjs';
+import {pairing,discover} from './pairing.mjs';
+export function serve(store, tls, devices, monthly = {}) {
+  metadata(store.db);
+  const manager=pairing(store.db);
+  const server = https.createServer(tls, async (req, res) => {
+    function reply(status, data) {
+      res.writeHead(status, {'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
+      res.end(JSON.stringify(data));
+    }
+    try {
+      if(req.url==='/v1/pair' && req.method==='POST'){
+        let size=0;const chunks=[];
+        for await(const chunk of req){size+=chunk.length;if(size>1024)return reply(413,{});chunks.push(chunk);}
+        const input=JSON.parse(Buffer.concat(chunks).toString());
+        const token=input.tenant===store.tenant && manager.redeem(input.module,input.pin,input.name);
+        return token?reply(200,{token}):reply(403,{error:'رمز غير صالح أو منتهي'});
+      }
+      const credential = String(req.headers.authorization ?? '').match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+      const hash = createHash('sha256').update(credential ?? '').digest();
+      const device = credential && (devices.find(d => timingSafeEqual(Buffer.from(d.digest,'hex'),hash)) || manager.device(hash.toString('hex')));
+      if (!device) return reply(403,{error:'الجهاز غير مقترن بالرئيسي'});
+      const url = new URL(req.url,'https://localhost');
+      if (url.pathname === '/v1/info' && req.method === 'GET') return reply(200,{tenant:store.tenant,module:device.module});
+      const allowed = c => device.module === 'cars' ? c === 'contracts' : c !== 'contracts';
+      if (url.pathname === '/v1/changes' && req.method === 'GET') {
+        const state=status(store.db,device.module);
+        const rows = store.changes(Number(url.searchParams.get('after') ?? '0'));
+        return reply(200,{generation:state.generation,backup:monthly[device.module]?{last:state.last,due:state.due}:null,rows:rows.filter(r=>allowed(r.collection)),cursor:rows.at(-1)?.revision,more:rows.length===200});
+      }
+      if (url.pathname !== '/v1/commit' || req.method !== 'POST') return reply(404,{error:'Unknown route'});
+      let size=0;
+      const chunks=[];
+      for await (const chunk of req) {
+        size+=chunk.length;
+        if(size>8*1024*1024) return reply(413,{error:'Transaction too large'});
+        chunks.push(chunk);
+      }
+      const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if(data.tenant!==store.tenant || typeof data.id!=='string' || !data.id.length || (data.sale ? device.module!=='pos' : (!Array.isArray(data.writes) || data.writes.some(w=>!allowed(w.collection))))) return reply(403,{error:'بيانات اشتراك مختلف'});
+      if((monthly[device.module] || data.generation) && data.generation!==status(store.db,device.module).generation)
+        return reply(409,{error:'تغيّرت قاعدة الرئيسي. راجع المسودة قبل إعادة إدخالها.'});
+      return reply(200,{rows:store.commit({...data,id:device.digest+':'+data.id},data.generation?{value:data.generation,module:device.module}:null)});
+    } catch(e) {
+      reply(e instanceof Conflict ? 409 : e instanceof SyntaxError ? 400 : 500,{error:e instanceof Conflict ? e.message : 'تعذر تنفيذ المعاملة'});
+    }
+  });
+  server.requestTimeout=15000;
+  server.headersTimeout=10000;
+  return server;
+}
+
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
+  const cfg=JSON.parse(readFileSync(process.argv[2],'utf8').replace(/^\uFEFF/,''));
+  if(!Array.isArray(cfg.devices) || cfg.devices.some(d=>!['pos','cars'].includes(d.module)||!(/^[a-f0-9]{64}$/).test(d.digest))) throw Error('Invalid device configuration');
+  const store=new LanStore(cfg.database,cfg.tenant);
+  const monthly=cfg.monthlyFile?JSON.parse(readFileSync(cfg.monthlyFile,'utf8').replace(/^\uFEFF/,'')):{};
+  const server=serve(store,{key:readFileSync(cfg.key),cert:readFileSync(cfg.cert),minVersion:'TLSv1.2'},cfg.devices,monthly);
+  for(const [module,config] of Object.entries(monthly)){
+    status(store.db,module);
+    let busy=false;
+    async function run(){
+      if(busy)return;
+      busy=true;
+      try{await uploadDue(store,module,Buffer.from(config.recoveryKey,'hex'),()=>remote(config,cfg.tenant,module));}
+      catch(error){console.error('Monthly backup',module,error.message);}
+      finally{busy=false;}
+    }
+    void run();setInterval(run,15*60*1000).unref();
+  }
+  discover(cfg);
+  server.listen(cfg.port,cfg.address,()=>console.log('GD ART LAN:',server.address().address,server.address().port));
+}

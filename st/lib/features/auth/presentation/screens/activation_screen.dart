@@ -62,7 +62,6 @@ class ActivationScreen extends HookConsumerWidget {
                         
                         try {
                           // Real Verification
-                          print('Debug: Querying for code: ${codeController.text.trim().toUpperCase()}');
                           
                           final query = await FirebaseFirestore.instance
                               .collection('tenants')
@@ -92,26 +91,6 @@ class ActivationScreen extends HookConsumerWidget {
                              return;
                           }
 
-                          // Check for expiry
-                          if (data['expiryDate'] != null) {
-                             DateTime expiry;
-                             final rawExpiry = data['expiryDate'];
-                             if (rawExpiry is Timestamp) {
-                               expiry = rawExpiry.toDate();
-                             } else if (rawExpiry is String) {
-                               expiry = DateTime.parse(rawExpiry);
-                             } else {
-                               // Fallback or error? defaulting to now (expired) if unknown type
-                               expiry = DateTime.now().subtract(const Duration(days: 1)); 
-                             }
-
-                             if (expiry.isBefore(DateTime.now())) {
-                               isLoading.value = false;
-                               errorText.value = 'Subscription expired on ${expiry.toString().split(' ')[0]}';
-                               return;
-                             }
-                          }
-
                           // Success! Save Tenant ID
                           // We need to access the provider container to update the state
                           // Ideally we use a Notifier, but here we can just update the Provider 
@@ -120,7 +99,7 @@ class ActivationScreen extends HookConsumerWidget {
                           // For now, let's assume valid login and user needs to handle persistence separate
                           // BUT wait, this screen is for *initial setup*. 
                           
-                          ref.read(currentTenantAuthProvider.notifier).setTenant(tenantDoc.id);
+                          await ref.read(currentTenantAuthProvider.notifier).setTenant(tenantDoc.id);
                           
                           // TODO: Persist this ID using SharedPreferences if not already handled
                           // (User request implies "Login persistence" was fixed elsewhere, assuming it covers this)

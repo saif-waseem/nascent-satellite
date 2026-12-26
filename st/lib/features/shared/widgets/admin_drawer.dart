@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:shared_models/shared_models.dart';
 import 'package:store_admin/core/localization/app_settings_controller.dart';
 import 'package:store_admin/core/localization/resources/app_strings.dart';
 import 'package:store_admin/features/shared/providers.dart';
@@ -39,7 +38,7 @@ class AdminDrawer extends ConsumerWidget {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  TierBadgeWidget(tenant: tenant, compact: true),
+
                 ],
               ),
               onDetailsPressed: () {

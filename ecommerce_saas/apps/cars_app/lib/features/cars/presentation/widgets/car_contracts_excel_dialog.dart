@@ -195,7 +195,7 @@ class CarContractsExcelDialog extends HookConsumerWidget {
   Future<void> _exportContracts(BuildContext context, WidgetRef ref, String tenantId, String lang) async {
     try {
       final repo = ref.read(carContractsRepositoryProvider);
-      final contracts = repo.getLocalContracts(tenantId);
+      final contracts = await repo.watchContracts(tenantId).first;
 
       if (contracts.isEmpty) {
         if (context.mounted) {

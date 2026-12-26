@@ -1,4 +1,8 @@
 import 'dart:io';
+import 'package:flutter/widgets.dart';
+import 'package:pos_app/core/services/pos_transfer.dart';
+import 'package:pos_app/features/debts/data/debt_repository.dart';
+import 'package:gd_lan/transfer.dart';
 import 'package:pos_app/features/reports/data/report_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pos_app/core/services/cashier_stock_service.dart';
@@ -41,6 +45,7 @@ class MockTenantIdNotifier extends TenantIdNotifier {
   String build() => 'tenant_1';
 }
 
+
 void main() {
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({'stock_linked_tenant_1': true});
@@ -67,6 +72,9 @@ void main() {
 
     Hive.registerAdapter(PurchaseInvoiceModelAdapter());
     Hive.registerAdapter(PurchaseInvoiceStatusAdapter());
+    await Hive.openBox<SupplierModel>('suppliers');
+    await Hive.openBox<StaffMemberModel>('staff');
+    await Hive.openBox<String>('debt_history');
     await Hive.openBox<ExpenseModel>('expenses');
     await Hive.openBox<PurchaseInvoiceModel>('purchases');
     await Hive.openBox<CategoryModel>('categories');
@@ -84,6 +92,30 @@ void main() {
     await Hive.box<TenantModel>('tenants').clear();
     await Hive.box<SalesInvoiceModel>('sales').clear();
     await Hive.box<SyncQueueItem>('sync_queue').clear();
+  });
+
+  testWidgets('offline balance and ledger survive transfer retries and reject overwrite',(tester)async{
+    late WidgetRef scope;
+    await tester.pumpWidget(ProviderScope(child:Consumer(builder:(_,ref,child){scope=ref;return const SizedBox();})));
+    await tester.runAsync(()async{
+    final box=Hive.box<CustomerModel>('customers');
+    final history=Hive.box<String>('debt_history');
+    await box.put('c',CustomerModel(id:'c',tenantId:'t',name:'demo',phoneNumber:'',createdAt:DateTime(2026),balance:10));
+    await DebtRepository(MockFirestoreRestService(),null,'t').recordCustomerPayment('t','c',4);
+    final transfer=PosTransfer(scope,'t');
+    final rows=await transfer.read(false);
+    expect(rows.length,2);
+    await box.clear();await history.clear();
+    await transfer.save(rows,false);
+    await transfer.save(rows,false);
+    expect(fingerprint(await transfer.read(false)),fingerprint(rows));
+    expect(box.get('c')!.balance,6);
+    expect(history.length,1);
+    await box.put('c',box.get('c')!.copyWith(balance:5));
+    await expectLater(transfer.save(rows,false),throwsStateError);
+    expect(box.get('c')!.balance,5);
+    await history.clear();
+    });
   });
 
   test('report reconciles partial refunds and discounts through the last millisecond', () async {

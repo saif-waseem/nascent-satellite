@@ -7,6 +7,8 @@ environment:
   sdk: ^3.10.4
 
 dependencies:
+  gd_health:
+    path: ../../../gd_health
   cloud_firestore: ^6.1.1
   firebase_auth: 6.2.0
   firebase_core: ^4.3.0

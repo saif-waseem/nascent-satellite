@@ -172,7 +172,7 @@ class EditTenantDialog extends HookConsumerWidget {
               isActive: isStoreEnabled.value || isPosEnabled.value || isCarsEnabled.value, // Keep legacy flag consistent
             );
             
-            await service.updateTenant(updatedTenant);
+            try{await service.updateTenant(updatedTenant,tenant);}catch(e){if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));return;}
             if (context.mounted) Navigator.pop(context);
           },
           child: Text(AppStrings.get('save', lang)),

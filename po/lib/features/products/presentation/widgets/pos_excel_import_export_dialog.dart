@@ -16,7 +16,7 @@ class PosExcelImportExportDialog extends HookConsumerWidget {
       child: Container(
         width: 460,
         padding: const EdgeInsets.all(24.0),
-        child: Column(
+        child: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -82,6 +82,7 @@ class PosExcelImportExportDialog extends HookConsumerWidget {
               ),
             ),
             const SizedBox(height: 12),
+            TextButton(onPressed: () => _exportProducts(context, ref, asCsv: true), child: const Text('تصدير المنتجات والمخازن بصيغة CSV')),
 
             OutlinedButton.icon(
               onPressed: () => _importProducts(context, ref),
@@ -98,17 +99,18 @@ class PosExcelImportExportDialog extends HookConsumerWidget {
               child: const Text('إغلاق'),
             ),
           ],
-        ),
+        )),
       ),
     );
   }
 
-  Future<void> _exportProducts(BuildContext context, WidgetRef ref) async {
+  Future<void> _exportProducts(BuildContext context, WidgetRef ref, {bool asCsv=false}) async {
     try{
       final tenant=ref.read(tenantIdProvider);
       final products=await ref.read(productRepositoryProvider).getProducts(tenant);
-      final bytes=ProductWorkbook.export(products.where((p)=>!p.isArchived).toList());
-      final path=await FilePicker.saveFile(fileName:'products.xlsx',bytes:bytes,type:FileType.custom,allowedExtensions:['xlsx']);
+      final bytes=ProductWorkbook.export(products.where((p)=>!p.isArchived).toList(),asCsv:asCsv);
+      final ext=asCsv?"csv":"xlsx";
+      final path=await FilePicker.saveFile(fileName:'products.$ext',bytes:bytes,type:FileType.custom,allowedExtensions:[ext]);
       if(context.mounted && (kIsWeb || path!=null)) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم تصدير ملف المنتجات')));
     }catch(e){if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('تعذّر التصدير: $e')));}
   }
@@ -116,7 +118,7 @@ class PosExcelImportExportDialog extends HookConsumerWidget {
   Future<void> _importProducts(BuildContext context,WidgetRef ref) async {
     var saved=0;
     try{
-      final result=await FilePicker.pickFiles(type:FileType.custom,allowedExtensions:['xlsx','csv'],withData:true);
+      final result=await FilePicker.pickFiles(type:FileType.custom,allowedExtensions:['xlsx','csv','txt'],withData:true);
       if(result==null || !context.mounted)return;
       final file=result.files.single;
       final bytes=file.bytes;

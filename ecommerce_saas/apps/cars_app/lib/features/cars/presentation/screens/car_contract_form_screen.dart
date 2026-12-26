@@ -117,12 +117,19 @@ class CarContractFormScreen extends HookConsumerWidget {
           notes: notes.text.trim(),
           createdAt: editContract?.createdAt ?? DateTime.now(),
         );
-        await ref.read(carContractsRepositoryProvider).saveContract(contract.tenantId, contract);
+        final confirmed = await ref.read(carContractsRepositoryProvider).saveContract(contract.tenantId, contract);
+        if (confirmed == null) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('حُفظ العقد كمسودة. سيمنحه الرئيسي رقماً عند عودة الاتصال.')));
+            clearForm();
+          }
+          return;
+        }
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('✅ تم حفظ العقد بنجاح'), backgroundColor: Colors.green),
           );
-          await Navigator.push(context, MaterialPageRoute(builder: (_) => CarContractPrintPreview(contract: contract)));
+          await Navigator.push(context, MaterialPageRoute(builder: (_) => CarContractPrintPreview(contract: confirmed)));
         }
         if (clearAfter) clearForm();
       } catch (e) {

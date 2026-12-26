@@ -1,3 +1,4 @@
+import 'package:gd_health/order_alerts.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_models/shared_models.dart';
@@ -53,6 +54,14 @@ void main() {
         couponId: 'c',
       );
       expect(first.applied, isTrue);
+      final doc = db.collection('orders').doc('stable-id');
+      final field = OrderAlerts.field('shop');
+      final firstEvent = (await doc.get()).data()![field];
+      expect(firstEvent, isNotNull);
+      expect(
+        (await doc.get()).data()!.containsKey(OrderAlerts.field('another')),
+        false,
+      );
       await db.collection('orders').doc('stable-id').update({
         'tracking': 'Shipped',
       });
@@ -87,6 +96,7 @@ void main() {
       );
       expect(again.order.status, OrderStatus.completed);
       expect(again.applied, isFalse);
+      expect((await doc.get()).data()![field], firstEvent);
       expect((await p.get()).data()!['stockQuantity'], 7);
       expect((await db.collection('orders').get()).docs.length, 1);
     },

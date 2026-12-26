@@ -1,3 +1,4 @@
+import 'package:gd_lan/gd_lan.dart';
 import 'package:shared_models/shared_models.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../../core/providers/tenant_provider.dart';
@@ -16,6 +17,7 @@ class CategoryRepository {
   }
 
   Future<void> save(String tenant, CategoryModel category) async {
+    if(ref.read(tenantProvider).value?.usesPosLanMaster == true) await (await LanSession.open(tenant,'pos')).setBody('categories',category.id,{...category.toJson(),'tenantId':tenant});
     if (await _local(tenant)) {
       await LocalDbService.getBox<CategoryModel>('categories').put('$tenant/${category.id}', category);
       return;
@@ -26,6 +28,7 @@ class CategoryRepository {
   }
 
   Future<void> deleteCategory(String tenant, String id) async {
+    if(ref.read(tenantProvider).value?.usesPosLanMaster == true) await (await LanSession.open(tenant,'pos')).setBody('categories',id,null);
     if (await _local(tenant)) {
       await LocalDbService.getBox<CategoryModel>('categories').delete('$tenant/$id');
       return;

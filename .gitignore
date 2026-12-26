@@ -62,3 +62,27 @@ google-services.json
 GoogleService-Info.plist
 
 build_windows/
+
+# Private signing material, runtime data and generated artifacts
+*.pfx
+*.p12
+*.keystore
+*.key
+*.msix
+*.aab
+*.hive
+*.sqlite3
+*.db
+.env.*
+!.env.example
+**/flutter/ephemeral/
+**/android/local.properties
+**/android/**/local.properties
+**/*firebase-adminsdk*.json
+**/service-account*.json
+/po/*.lock
+!/po/pubspec.lock
+!/st/pubspec.lock
+!/ua/pubspec.lock
+!/ecommerce_saas/apps/super_admin/pubspec.lock
+!/ecommerce_saas/apps/cars_app/pubspec.lock

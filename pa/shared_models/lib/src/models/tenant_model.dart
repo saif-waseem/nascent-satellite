@@ -54,7 +54,9 @@ class TenantModel extends Equatable {
   @HiveField(37)
   final String posTier; // 'A', 'B', 'C', 'D'
   @HiveField(38)
-  final int posDeviceLimit; // 1 (Tier A), 5 (Tier B), 10 (Tier C), -1 (Unlimited Tier D)
+  final int posDeviceLimit;
+  @HiveField(53)
+  final int carsDeviceLimit;
   @HiveField(39)
   final bool isTrialActive; // هل المتجر حالياً في فترة مجانية تجريبية
   @HiveField(40)
@@ -82,7 +84,34 @@ class TenantModel extends Equatable {
   @HiveField(51)
   final bool carsExcelEnabled; // استيراد وتصدير إكسل لبرنامج السيارات
 
-  String get effectiveCarsTier => carsTier.isNotEmpty ? carsTier : posTier;
+  // A seat is scoped to the requested tenant and module by DeviceSeat.cached.
+  TenantModel withDevicePlan(String module, Map<String,dynamic>? seat) {
+    if (seat == null || seat['allowed'] != true || seat['transfer'] != null || !isActive) return this;
+    final tier = seat['tier'];
+    if (!const ['A','B','C_MONTHLY','D'].contains(tier)) return this;
+    final expiry = DateTime.tryParse(seat['expiry']?.toString() ?? '');
+    if (seat['expiry'] != null && expiry == null) return this;
+    final capacity = seat['capacity'] as int?;
+    if (module == 'pos' && isPosEnabled) {
+      return copyWith(posTier:tier,posDeviceLimit:capacity,posExpiryDate:expiry);
+    }
+    if (module == 'cars' && isCarsEnabled) {
+      return copyWith(carsTier:tier,carsDeviceLimit:capacity,carsExpiryDate:expiry);
+    }
+    return this;
+  }
+
+  static String subscriptionTier(String value) {
+    switch (value.trim().toUpperCase()) {
+      case 'C_MONTHLY': return 'C_MONTHLY';
+      case 'B': return 'B';
+      case 'C':
+      case 'D': return 'D';
+      default: return 'A';
+    }
+  }
+  bool get usesCarsLanMaster => const ['B', 'C_MONTHLY'].contains(effectiveCarsTier);
+  String get effectiveCarsTier => subscriptionTier(carsTier.isNotEmpty ? carsTier : posTier);
   bool get hasActiveCarsSubscription => isActive && isCarsEnabled &&
       (carsExpiryDate == null || carsExpiryDate!.isAfter(DateTime.now()));
   bool get isCarsExcelAllowed => hasActiveCarsSubscription && effectiveCarsTier != 'A' &&
@@ -99,36 +128,23 @@ class TenantModel extends Equatable {
   }
 
   /// Normalized POS subscription tier ('A', 'B', 'C', 'D').
-  String get effectivePosTier {
-    final normalized = posTier.trim().toUpperCase();
-    return const ['A', 'B', 'C', 'D'].contains(normalized) ? normalized : 'A';
-  }
-
-  int get effectivePosDeviceLimit {
-    final t = effectivePosTier;
-    if (t == 'A') return 1;
-    if (posDeviceLimit != 1) return posDeviceLimit;
-    return switch (t) {
-      'B' => 5,
-      'C' => 10,
-      'D' => -1,
-      _ => 1,
-    };
-  }
+  bool get usesPosLanMaster => const ['B', 'C_MONTHLY'].contains(effectivePosTier);
+  String get effectivePosTier => subscriptionTier(posTier);
+  int get effectivePosDeviceLimit => posDeviceLimit;
 
   bool get _hasAdvancedPosFeatures => effectivePosTier != 'A' && !isPosSubscriptionExpiredBeyondGrace;
 
   bool get isPosLanAllowed =>
       _hasAdvancedPosFeatures &&
-      (posLanSyncEnabled || const ['B', 'C', 'D'].contains(effectivePosTier));
+      (posLanSyncEnabled || const ['B', 'C_MONTHLY', 'D'].contains(effectivePosTier));
 
   bool get isPosCloudAllowed =>
       _hasAdvancedPosFeatures &&
-      (posCloudBackupEnabled || const ['C', 'D'].contains(effectivePosTier));
+      effectivePosTier == 'D';
 
   bool get isPosRemoteDashAllowed =>
       _hasAdvancedPosFeatures &&
-      (posRemoteDashEnabled || const ['C', 'D'].contains(effectivePosTier));
+      effectivePosTier == 'D';
 
   bool get isPosExcelAllowed =>
       _hasAdvancedPosFeatures &&
@@ -140,7 +156,7 @@ class TenantModel extends Equatable {
 
   bool get isPosVideoGenAllowed =>
       _hasAdvancedPosFeatures &&
-      (posVideoGenEnabled || const ['C', 'D'].contains(effectivePosTier));
+      effectivePosTier == 'D';
   
   // Loyalty Settings
   @HiveField(14)
@@ -221,6 +237,7 @@ class TenantModel extends Equatable {
     this.appType = 'retail',
     this.posTier = 'A',
     this.posDeviceLimit = 1,
+    this.carsDeviceLimit = 1,
     this.isTrialActive = false,
     this.trialStartDate,
     this.trialEndDate,
@@ -278,6 +295,7 @@ class TenantModel extends Equatable {
         appType,
         posTier,
         posDeviceLimit,
+        carsDeviceLimit,
         isTrialActive,
         trialStartDate,
         trialEndDate,
@@ -333,8 +351,9 @@ class TenantModel extends Equatable {
       'carsExpiryDate': carsExpiryDate?.toIso8601String(),
       'carsActivationCode': carsActivationCode,
       'appType': appType,
-      'posTier': posTier,
+      'posTier': effectivePosTier,
       'posDeviceLimit': posDeviceLimit,
+      'carsDeviceLimit': carsDeviceLimit,
       'isTrialActive': isTrialActive,
       'trialStartDate': trialStartDate?.toIso8601String(),
       'trialEndDate': trialEndDate?.toIso8601String(),
@@ -346,7 +365,7 @@ class TenantModel extends Equatable {
       'posMultiBranchEnabled': posMultiBranchEnabled,
       'posVideoGenEnabled': posVideoGenEnabled,
       'posDailyVideoQuota': posDailyVideoQuota,
-      'carsTier': carsTier,
+      'carsTier': subscriptionTier(carsTier),
       'carsExcelEnabled': carsExcelEnabled,
     };
   }
@@ -400,6 +419,7 @@ class TenantModel extends Equatable {
       appType: json['appType'] as String? ?? 'retail',
       posTier: json['posTier'] as String? ?? json['pos_tier'] as String? ?? 'A',
       posDeviceLimit: json['posDeviceLimit'] as int? ?? json['pos_device_limit'] as int? ?? 1,
+      carsDeviceLimit: (json['carsDeviceLimit'] ?? json['cars_device_limit'] ?? 1) as int,
       isTrialActive: json['isTrialActive'] as bool? ?? json['is_trial_active'] as bool? ?? false,
       trialStartDate: json['trialStartDate'] != null ? _parseDate(json['trialStartDate']) : (json['trial_start_date'] != null ? _parseDate(json['trial_start_date']) : null),
       trialEndDate: json['trialEndDate'] != null ? _parseDate(json['trialEndDate']) : (json['trial_end_date'] != null ? _parseDate(json['trial_end_date']) : null),
@@ -471,6 +491,7 @@ class TenantModel extends Equatable {
     String? appType,
     String? posTier,
     int? posDeviceLimit,
+    int? carsDeviceLimit,
     bool? isTrialActive,
     DateTime? trialStartDate,
     DateTime? trialEndDate,
@@ -526,6 +547,7 @@ class TenantModel extends Equatable {
       appType: appType ?? this.appType,
       posTier: posTier ?? this.posTier,
       posDeviceLimit: posDeviceLimit ?? this.posDeviceLimit,
+      carsDeviceLimit: carsDeviceLimit ?? this.carsDeviceLimit,
       isTrialActive: isTrialActive ?? this.isTrialActive,
       trialStartDate: trialStartDate ?? this.trialStartDate,
       trialEndDate: trialEndDate ?? this.trialEndDate,

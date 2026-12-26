@@ -16,21 +16,21 @@ jobs:
           
       - name: Install Dependencies
         run: |
-          cd ecommerce_saas/apps/pos_app
+          cd po
           flutter pub get
           
       - name: Build macOS App
         run: |
-          cd ecommerce_saas/apps/pos_app
+          cd po
           flutter build macos --release --no-codesign
           
       - name: Zip App
         run: |
-          cd ecommerce_saas/apps/pos_app/build/macos/Build/Products/Release
+          cd po/build/macos/Build/Products/Release
           zip -ry POSApp-macOS.zip *.app
           
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: POSApp-macOS
-          path: ecommerce_saas/apps/pos_app/build/macos/Build/Products/Release/POSApp-macOS.zip
+          path: po/build/macos/Build/Products/Release/POSApp-macOS.zip

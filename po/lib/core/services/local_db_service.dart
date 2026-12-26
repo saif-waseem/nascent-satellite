@@ -1,4 +1,6 @@
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 export 'package:hive_ce/hive.dart';
@@ -45,6 +47,7 @@ class LocalDbService {
     Hive.registerAdapter(SyncQueueItemAdapter());
     
     // Open Common Boxes
+    await Hive.openBox<String>('debt_history');
     await Hive.openBox<ProductModel>('products');
     await Hive.openBox<CategoryModel>('categories');
     await Hive.openBox<SalesInvoiceModel>('sales');
@@ -55,6 +58,17 @@ class LocalDbService {
     await Hive.openBox<StaffMemberModel>('staff');
     await Hive.openBox<TenantModel>('tenants');
     await Hive.openBox<SyncQueueItem>('sync_queue');
+    final history=getBox<String>('debt_history');
+    for(final key in history.keys.toList()){
+      final row=jsonDecode(history.get(key)!) as Map<String,dynamic>;
+      final next=row.remove('_pendingBalance');
+      if(next==null)continue;
+      final dynamic box=row['collection']=='customers'?getBox<CustomerModel>('customers'):getBox<SupplierModel>('suppliers');
+      final dynamic account=box.get(row['account']);
+      if(account==null||account.tenantId!=row['tenantId'])continue;
+      await box.put(account.id,account.copyWith(balance:(next as num).toDouble()));
+      await history.put(key,jsonEncode(row));
+    }
 
   }
 
@@ -102,7 +116,7 @@ class LocalDbService {
   static bool storesOnlyLocally(String tenantId) {
     if (tenantId == 'local_default' || tenantId.isEmpty) return true;
     final tenant = getBox<TenantModel>('tenants').get(tenantId);
-    return tenant == null || tenant.effectivePosTier == 'A';
+    return tenant == null || !tenant.isPosCloudAllowed;
   }
 
   // Helper methods to interact with boxes
@@ -116,6 +130,10 @@ class LocalDbService {
     final box = getBox<SyncQueueItem>('sync_queue');
     final id = data['id'] ?? DateTime.now().millisecondsSinceEpoch.toString();
     
+    if(data['tenantId']==null){
+      final id=(await SharedPreferences.getInstance()).getString('tenant_id');
+      if(id!=null && id.isNotEmpty)data={...data,'_queueTenant':id};
+    }
     await box.add(SyncQueueItem(
       id: id,
       collectionPath: collectionPath,

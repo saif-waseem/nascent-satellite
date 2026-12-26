@@ -1,3 +1,5 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -43,6 +45,19 @@ class SuperAdminDrawer extends StatelessWidget {
             },
           ),
           const Divider(),
+          ListTile(
+            leading: const Icon(Icons.copy),
+            title: const Text('نسخ معرّف جهاز السوبر أدمن'),
+            onTap: () async {
+              final uid = FirebaseAuth.instance.currentUser?.uid;
+              if (uid == null) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('لم يكتمل تسجيل الدخول')));
+                return;
+              }
+              await Clipboard.setData(ClipboardData(text: uid));
+              if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('نُسخ معرّف جلسة السوبر أدمن')));
+            },
+          ),
           const Spacer(),
           ListTile(
             leading: const Icon(Icons.logout, color: Colors.red),

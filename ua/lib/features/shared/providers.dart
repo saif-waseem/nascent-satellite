@@ -1,3 +1,4 @@
+import 'package:gd_health/order_alerts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
@@ -189,6 +190,7 @@ class UserActions {
     await ref.read(localCacheServiceProvider).clearBuyer(ref.read(currentTenantIdProvider));
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('user_phone');
+    await OrderAlerts.watch('');
     await prefs.remove('user_address');
     await prefs.remove('user_landmark');
     await prefs.remove('user_country_code');
@@ -298,67 +300,11 @@ class UserActions {
   }
 }
 
-final currentTenantIdProvider = NotifierProvider<TenantIdNotifier, String>(TenantIdNotifier.new);
+final currentTenantIdProvider = Provider<String>((ref) => AppConfig.tenantId);
 
-class TenantIdNotifier extends Notifier<String> {
-  @override
-  String build() {
-    _loadFromCache();
-    return AppConfig.tenantId;
-  }
-
-  Future<void> _loadFromCache() async {
-    final prefs = await SharedPreferences.getInstance();
-    final cached = prefs.getString('last_tenant_id');
-    if (cached != null && state == 'auto') {
-      state = cached;
-    }
-  }
-
-  void setTenant(String id) async {
-    if (state == id) return;
-    state = id;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('last_tenant_id', id);
-  }
-}
-
-final resolvedTenantIdProvider = FutureProvider<String>((ref) async {
-  final initialId = ref.watch(currentTenantIdProvider);
-  if (initialId != 'auto') {
-    return initialId;
-  }
-
-  try {
-    // 1. Try to find the first active tenant
-    final activeSnapshot = await FirebaseFirestore.instance
-        .collection('tenants')
-        .where('isActive', isEqualTo: true)
-        .limit(1)
-        .get();
-
-    if (activeSnapshot.docs.isNotEmpty) {
-      final id = activeSnapshot.docs.first.id;
-      ref.read(currentTenantIdProvider.notifier).setTenant(id);
-      return id;
-    }
-
-    // 2. Fallback: Find ANY tenant (maybe all are inactive due to a bug or new setup)
-    final anySnapshot = await FirebaseFirestore.instance
-        .collection('tenants')
-        .limit(1)
-        .get();
-
-    if (anySnapshot.docs.isNotEmpty) {
-      final id = anySnapshot.docs.first.id;
-      return id;
-    }
-  } catch (e) {
-    // Error resolving tenant
-  }
-  
-  return initialId;
-});
+final resolvedTenantIdProvider = FutureProvider<String>(
+  (ref) async => ref.watch(currentTenantIdProvider),
+);
 
 final tenantProvider = StreamProvider<TenantModel?>((ref) {
   final tenantIdAsync = ref.watch(resolvedTenantIdProvider);
@@ -671,7 +617,10 @@ class OrderActions {
     final resolvedId = await ref.read(resolvedTenantIdProvider.future);
     
 
-    final suffix = userPhone.contains('_') ? userPhone.split('_').last : userPhone;
+    final suffix=ref.read(userPhoneProvider);
+    if(suffix==null||suffix.isEmpty||ref.read(userProvider).value?.id!=resolvedId+'_'+suffix){
+      throw StateError('يلزم تسجيل الدخول لتأكيد الطلب');
+    }
     final prefs = await SharedPreferences.getInstance();
     final pendingKey = 'pending-checkout/${Uri.encodeComponent(resolvedId)}/${Uri.encodeComponent(suffix)}/${orderId ?? "new"}';
     final attempt = prefs.getString(pendingKey) ?? FirebaseFirestore.instance.collection('orders').doc().id;
@@ -697,7 +646,7 @@ class OrderActions {
 
     print('OrderActions: Saving order and updating stock atomically via Transaction...');
     final result = await ref.read(firestoreServiceProvider).placeOrder(newOrder, couponId:couponId, attempt:attempt, editing:orderId != null);
-    if (result.applied) _notify(resolvedId, newOrder, finalOrderId);
+    if (result.applied && orderId==null) _notify(resolvedId, newOrder, finalOrderId);
     return (order: result.order, pendingKey: pendingKey, applied:result.applied);
   }
 
@@ -715,13 +664,7 @@ class OrderActions {
         orderId: finalOrderId,
       );
       
-      // Send OneSignal notification (for background)
-      await ref.read(notificationServiceProvider).sendAdminNotification(
-        tenantId: resolvedId,
-        title: 'New Order #${newOrder.id}',
-        body: 'Customer ${newOrder.userName} has placed a new order for ${formatCurrency(newOrder.total)}',
-        orderId: finalOrderId,
-      );
+      // The admin's private device checks the new order marker.
     } catch (e) {
        print('OrderActions: Notification failed (non-critical): $e');
     }

@@ -348,6 +348,11 @@ jobs:
           cd ecommerce_saas/apps/cars_app
           flutter build windows --release --no-tree-shake-icons
 
+      - name: Prepare LAN runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.20.0"
+
       - name: Package Windows Build
         shell: pwsh
         run: |
@@ -362,6 +367,7 @@ jobs:
           }
           if ($found) {
             Write-Host "Packaging from: $found"
+            & ./scripts/Add-WindowsMaster.ps1 -ReleaseDirectory $found
             Compress-Archive -Path "$found\*" -DestinationPath "build-artifacts/car_contracts_windows.zip" -Force
           } else {
             Write-Error "Could not find build output directory!"
@@ -445,29 +451,34 @@ jobs:
       - name: Enable Windows Desktop
         run: flutter config --enable-windows-desktop
 
-      - name: Flutter pub get - shared_models (ecommerce_saas)
+      - name: Flutter pub get - shared_models (po)
         run: |
-          cd ecommerce_saas/packages/shared_models
+          cd pa/shared_models
           flutter pub get
 
       - name: Flutter pub get - pos_app
         run: |
-          cd ecommerce_saas/apps/pos_app
+          cd po
           flutter clean
           flutter pub get
 
       - name: Build POS Windows
         run: |
-          cd ecommerce_saas/apps/pos_app
+          cd po
           flutter build windows --release --no-tree-shake-icons
+
+      - name: Prepare LAN runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.20.0"
 
       - name: Package Windows Build
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "build-artifacts"
           $candidates = @(
-            "ecommerce_saas/apps/pos_app/build/windows/x64/runner/Release",
-            "ecommerce_saas/apps/pos_app/build/windows/runner/Release"
+            "po/build/windows/x64/runner/Release",
+            "po/build/windows/runner/Release"
           )
           $found = $null
           foreach ($c in $candidates) {
@@ -475,6 +486,7 @@ jobs:
           }
           if ($found) {
             Write-Host "Packaging from: $found"
+            & ./scripts/Add-WindowsMaster.ps1 -ReleaseDirectory $found
             Compress-Archive -Path "$found\*" -DestinationPath "build-artifacts/pos_windows.zip" -Force
           } else {
             Write-Error "Could not find build output directory!"
@@ -510,30 +522,30 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
-      - name: Flutter pub get - shared_models (ecommerce_saas)
+      - name: Flutter pub get - shared_models (po)
         run: |
-          cd ecommerce_saas/packages/shared_models
+          cd pa/shared_models
           flutter pub get
 
       - name: Flutter pub get - pos_app
         run: |
-          cd ecommerce_saas/apps/pos_app
+          cd po
           flutter clean
           flutter pub get
 
       - name: Copy google-services.json
         run: |
-          cp Firebase_Credentials/pos_app_google-services.json ecommerce_saas/apps/pos_app/android/app/google-services.json
+          cp Firebase_Credentials/po_google-services.json po/android/app/google-services.json
 
       - name: Build POS APK
         run: |
-          cd ecommerce_saas/apps/pos_app
+          cd po
           flutter build apk --release --no-tree-shake-icons
 
       - name: Rename & Move APK
         run: |
           mkdir -p build-artifacts
-          find ecommerce_saas/apps/pos_app/build -name "*.apk" -exec cp {} build-artifacts/pos_android.apk \;
+          cp po/build/app/outputs/flutter-apk/app-release.apk build-artifacts/pos_android.apk
 
       - name: Upload Artifact - POS Android
         uses: actions/upload-artifact@v4

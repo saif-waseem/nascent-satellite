@@ -1,4 +1,7 @@
+import 'package:gd_health/order_alerts.dart';
+import 'package:gd_health/gd_health.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -18,6 +21,16 @@ final localCacheServiceProvider = Provider((ref) => LocalCacheService());
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+    Health.install('store',const int.fromEnvironment('GD_BUILD',defaultValue:2),online:true);
+  try {
+    await startStore();
+  } catch (error) {
+    Health.record('startup');
+    runApp(const MaterialApp(home:Scaffold(body:Center(child:Text('تعذر تشغيل المتجر. أعد فتح التطبيق.')))));
+  }
+}
+
+Future<void> startStore() async {
   
   // Initialize Local Cache (Hive)
   final cacheService = LocalCacheService();
@@ -30,7 +43,11 @@ void main() async {
     debugPrint('WARNING: Firebase is NOT configured. Synchronization will fail.');
   }
 
-  await Firebase.initializeApp(options: options);
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    await Firebase.initializeApp();
+  } else {
+    await Firebase.initializeApp(options: options);
+  }
 
   // --- NEW: Sign in anonymously to pass Firestore 'isAuthenticated' rules ---
   if (isConfigured) {
@@ -52,8 +69,9 @@ void main() async {
   final container = ProviderContainer(overrides: [
     localCacheServiceProvider.overrideWithValue(cacheService),
   ]);
-  container.read(notificationServiceProvider).init();
-
+  if(!kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS)){
+    container.read(notificationServiceProvider).init().catchError((Object e){Health.record('sync');});
+  }
   runApp(UncontrolledProviderScope(
     container: container,
     child: isConfigured ? const UserApp() : const ConfigErrorApp(),
@@ -105,12 +123,18 @@ class UserApp extends ConsumerWidget {
     
     // Force initialization of auth state to check for existing login
     ref.watch(userPhoneProvider);
+    ref.listen(userProvider,(old,next){
+      next.whenData((user){
+        final tenant=ref.read(currentTenantIdProvider);
+        if(user==null){OrderAlerts.watch('');}else{OrderAlerts.watch(tenant,user.id);}
+      });
+    });
 
     final tenant=tenantAsync.value;
         final seedColor = tenant != null ? ColorUtils.fromHex(tenant.primaryColor) : Colors.blue;
         
         return MaterialApp.router(
-          title: tenant?.name ?? 'E-Commerce App',
+          title: tenant?.name ?? const String.fromEnvironment('STORE_NAME', defaultValue: 'E-Commerce App'),
           theme: AppTheme.getLightTheme(seedColor),
           darkTheme: AppTheme.getDarkTheme(seedColor),
           themeMode: settings.themeMode,

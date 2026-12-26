@@ -7,6 +7,7 @@ part 'car_contract_model.g.dart';
 class CarContractModel extends Equatable {
   @HiveField(0)
   final String id;
+  final String? contractNumber;
   @HiveField(1)
   final String tenantId;
   @HiveField(2)
@@ -64,6 +65,7 @@ class CarContractModel extends Equatable {
 
   const CarContractModel({
     required this.id,
+    this.contractNumber,
     required this.tenantId,
     required this.sellerName,
     this.sellerId,
@@ -124,6 +126,7 @@ class CarContractModel extends Equatable {
   factory CarContractModel.fromJson(Map<String, dynamic> json) {
     return CarContractModel(
       id: json['id'] as String,
+      contractNumber: json['contractNumber']?.toString(),
       tenantId: (json['tenantId'] ?? json['tenant_id']) as String,
       sellerName: (json['sellerName'] ?? json['seller_name']) as String,
       sellerId: (json['sellerId'] ?? json['seller_id']) as String?,
@@ -186,6 +189,7 @@ class CarContractModel extends Equatable {
   Map<String, dynamic> toJson() {
     return {
       'id': id,
+      if (contractNumber != null) 'contractNumber': contractNumber,
       'tenantId': tenantId,
       'sellerName': sellerName,
       'sellerId': sellerId,

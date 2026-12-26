@@ -42,3 +42,7 @@ android {
 flutter {
     source = "../.."
 }
+dependencies {
+    implementation("androidx.work:work-runtime:2.8.1")
+    implementation("com.google.firebase:firebase-auth:24.2.0")
+}

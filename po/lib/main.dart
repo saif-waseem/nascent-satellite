@@ -1,3 +1,4 @@
+import 'package:gd_health/gd_health.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -17,17 +18,23 @@ import 'core/widgets/online_orders_listener.dart';
 import 'core/widgets/stock_alert_listener.dart';
 import 'firebase_options.dart';
 
-void main() async {
+void main() => startCashier();
+
+void startCashier({
+  FirebaseOptions? firebaseOptions,
+  Future<void> Function(SharedPreferences)? migrate,
+}) {
   var started = false;
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+    Health.install('pos',203,online:false);
     runApp(const MaterialApp(home: Scaffold(body: Center(child: CircularProgressIndicator()))));
     await LocalDbService.init();
 
     try {
       debugPrint('Initializing Firebase Core...');
       await Firebase.initializeApp(
-        options: DefaultFirebaseOptions.currentPlatform,
+        options: firebaseOptions ?? DefaultFirebaseOptions.currentPlatform,
       ).timeout(const Duration(seconds: 15));
       debugPrint('Firebase Core Ready.');
     } catch (e) {
@@ -55,6 +62,7 @@ void main() async {
 
     final prefs = await SharedPreferences.getInstance();
 
+    if (migrate != null) await migrate(prefs);
     runApp(ProviderScope(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
@@ -63,6 +71,7 @@ void main() async {
     ));
     started = true;
   }, (error, stack) {
+    Health.record(started?'uncaught':'startup');
     debugPrint('Uncaught error: $error\n$stack');
     if (!started) runApp(MaterialApp(home: Scaffold(body: Center(child: SelectableText('تعذّر بدء التشغيل\n$error')))));
   });

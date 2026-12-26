@@ -1,3 +1,4 @@
+import 'package:gd_health/order_alerts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_models/shared_models.dart';
@@ -182,6 +183,7 @@ class AdminFirestoreService {
     
     batch.update(orderRef, {
       if (order.status != newStatus) 'stockSyncPending': true,
+      if(order.userId.isNotEmpty && (order.status!=newStatus || order.tracking!=tracking)) OrderAlerts.field(order.tenantId,order.userId):FieldValue.serverTimestamp(),
       'status': newStatus.name,
       'tracking': tracking,
     });

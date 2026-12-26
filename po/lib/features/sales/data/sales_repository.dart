@@ -1,3 +1,4 @@
+import '../../../core/services/previous_ledger.dart';
 import '../../../core/services/cashier_stock_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_models/shared_models.dart';
@@ -69,6 +70,7 @@ class SalesRepository {
 
     // Background fetch from remote
     _fetchRecentSalesRemote(tenantId, limit);
+    PreviousLedger().readMissing(tenantId,'sales_invoices').catchError((Object e){debugPrint('Legacy ledger: $e');});
     
     return result;
   }

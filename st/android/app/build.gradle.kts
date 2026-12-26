@@ -50,3 +50,9 @@ flutter {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
+android.sourceSets.getByName("main").java.srcDir("../../../gd_health/order_android")
+dependencies {
+    implementation("androidx.work:work-runtime:2.8.1")
+    implementation("com.google.firebase:firebase-auth:24.2.0")
+    implementation("com.google.firebase:firebase-firestore:26.6.0")
+}

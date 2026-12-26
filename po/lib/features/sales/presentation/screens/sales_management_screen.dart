@@ -1,3 +1,4 @@
+import 'package:gd_lan/gd_lan.dart';
 import 'package:flutter/material.dart';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -1251,7 +1252,7 @@ class _CartFooter extends HookConsumerWidget {
       final netTotal = activeInvoice.totalAmount - activeInvoice.discountAmount - (activeInvoice.pointsRedeemed * ptsValue);
 
       final activeCurrency = ref.read(activeBranchCurrencyProvider);
-      final invoiceToSave = activeInvoice.copyWith(
+      var invoiceToSave = activeInvoice.copyWith(
         status: sm.SalesInvoiceStatus.finalized,
         receiptNumber: receiptNumber,
         addedBy: currentStaff?.name,
@@ -1262,10 +1263,26 @@ class _CartFooter extends HookConsumerWidget {
       );
 
       final tenantId = ref.read(tenantIdProvider);
-      final saveMessage = await ref.read(salesRepositoryProvider).saveInvoice(tenantId, invoiceToSave);
+      String saveMessage;
+      if (tenant?.usesPosLanMaster == true) {
+        final session = await LanSession.open(tenantId, 'pos');
+        final sale = invoiceToSave.copyWith(tenantId: tenantId).toJson();
+        final rows = await session.submit(id: 'sale/${invoiceToSave.id}', sale: sale);
+        if (rows == null) {
+          if (context.mounted) {
+            ref.read(salesSessionProvider.notifier).closeSession(ref.read(salesSessionProvider).activeIndex);
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('حُفظت الفاتورة كمسودة بانتظار الجهاز الرئيسي')));
+          }
+          return;
+        }
+        invoiceToSave = sm.SalesInvoiceModel.fromJson(Map<String,dynamic>.from(rows.last['body']));
+        saveMessage = 'اعتمد الجهاز الرئيسي الفاتورة';
+      } else {
+        saveMessage = await ref.read(salesRepositoryProvider).saveInvoice(tenantId, invoiceToSave);
+      }
       
       // --- Log Sale in Audit (Non-blocking) ---
-      if (currentStaff != null) {
+      if (currentStaff != null && tenant?.usesPosLanMaster != true) {
         final warehouseSummary = activeInvoice.items.map((i) => "${i.productName} (${i.warehouseName ?? 'تلقائي'})").toSet().join(", ");
         ref.read(auditRepositoryProvider).log(
           tenantId: tenantId,
@@ -1284,7 +1301,7 @@ class _CartFooter extends HookConsumerWidget {
       
       // --- Update Customer Loyalty Points (Already handled in SalesRepository locally) ---
       // We keep this here ONLY for remote update if needed, but wrapped in try/catch to never block
-      if (activeInvoice.customerId != null) {
+      if (activeInvoice.customerId != null && tenant?.usesPosLanMaster != true) {
         try {
           final appSettings = await ref.read(appSettingsRepositoryProvider).getSettings();
           if (appSettings.loyaltyEnabled) {

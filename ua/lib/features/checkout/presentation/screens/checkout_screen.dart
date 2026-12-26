@@ -1,3 +1,5 @@
+import 'dart:async' show TimeoutException;
+import 'package:gd_health/gd_health.dart';
 import 'package:collection/collection.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
@@ -790,6 +792,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
         try { await prefs.remove(receipt.pendingKey); } catch(e) { debugPrint('Checkout acknowledgement: $e'); }
       }
     } catch (e) {
+      if(e is FirebaseException || e is TimeoutException) Health.record('sync');
       if (mounted) {
         Navigator.pop(context); // Close Loader
         ScaffoldMessenger.of(context).showSnackBar(

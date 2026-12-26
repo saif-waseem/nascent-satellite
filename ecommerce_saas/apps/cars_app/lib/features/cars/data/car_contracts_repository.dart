@@ -1,3 +1,10 @@
+import 'package:gd_lan/transfer.dart';
+import '../../../../core/models/sync_queue_item.dart';
+import 'dart:convert';
+import 'dart:io';
+import 'package:path_provider/path_provider.dart';
+import 'package:crypto/crypto.dart';
+import 'package:gd_lan/gd_lan.dart';
 import 'dart:async';
 import '../../../../core/providers/tenant_provider.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -16,13 +23,60 @@ final carContractsStreamProvider = StreamProvider.autoDispose.family<List<CarCon
   final repo = ref.watch(carContractsRepositoryProvider);
   final tenant=ref.watch(tenantProvider).value;
   if(tenant==null || tenant.id!=tenantId || !tenant.hasActiveCarsSubscription) return Stream.value([]);
-  if (tenant.effectiveCarsTier != 'A') {
+  if (tenant.effectiveCarsTier == 'D') {
     repo._syncFromSupabase(tenantId);
     final subscription=repo._syncFromFirestore(tenantId);
     ref.onDispose(()=>subscription?.cancel());
   }
   return repo.watchContracts(tenantId);
 });
+
+class CarTransfer extends TransferData{
+  final CarContractsRepository repo;
+  final String tenant,tier;
+  CarTransfer(this.repo,this.tenant,this.tier);
+  CollectionReference<Map<String,dynamic>> get remote=>FirebaseFirestore.instance.collection('tenants').doc(tenant).collection('car_contracts');
+  @override Future<void> checkPending()async{
+    if(LocalDbService.getBox<SyncQueueItem>('sync_queue').isNotEmpty)throw StateError('توجد عمليات معلّقة');
+    if(tier=='D')await FirebaseFirestore.instance.waitForPendingWrites().timeout(const Duration(seconds:20));
+  }
+  @override Future<Rows> read(bool cloud)async{
+    final contracts=cloud?await Future.wait((await remote.get(const GetOptions(source:Source.server))).docs.map((doc)=>repo._fromRemote({...doc.data(),'id':doc.id}))):repo.getLocalContracts(tenant);
+    final rows=<RecordMap>[];
+    for(final c in contracts){
+      if(c.tenantId!=tenant)throw StateError('عقد من متجر آخر');
+      rows.add({'collection':'contracts','id':c.id,'body':await repo._encodeContract(c)});
+    }
+    return rows;
+  }
+  @override Future<void> save(Rows rows,bool cloud)async{
+    final todo=<String,RecordMap>{};
+    for(final row in rows){
+      final id=row['id'] as String;
+      if(row['collection']!='contracts'||row['body']['tenantId']!=tenant||row['body']['id']!=id||todo.containsKey(id))throw StateError('عقد غير مطابق');
+      todo[id]=row;
+    }
+    for(final old in await read(cloud)){
+      if(canonical(todo.remove(old['id']))!=canonical(old))throw StateError('تعارض في عقد ${old['id']}');
+    }
+    for(final r in todo.values){
+      final c=await repo._decodeContract(r['body']);
+      if(cloud){
+        await FirebaseFirestore.instance.runTransaction((t)async{
+          final doc=remote.doc(c.id);
+          if((await t.get(doc)).exists)throw StateError('تغيّر العقد أثناء النقل');
+          final data=Map<String,dynamic>.from(r['body']);
+          if(utf8.encode(jsonEncode(data)).length>950000)throw StateError('صور العقد كبيرة للحفظ السحابي. بقي الاشتراك الحالي');
+          t.set(doc,data);
+        });
+      }else{
+        if(repo._box.containsKey(c.id))throw StateError('معرف عقد مكرر');
+        await repo._box.put(c.id,c);
+      }
+    }
+    if(!cloud)await repo._box.flush();
+  }
+}
 
 class CarContractsRepository {
   final Ref _ref;
@@ -31,6 +85,42 @@ class CarContractsRepository {
   Box<CarContractModel> get _box => LocalDbService.getBox<CarContractModel>('car_contracts');
   CarsSupabaseService get _supabase => _ref.read(carsSupabaseServiceProvider);
 
+  Future<Map<String,dynamic>> _encodeContract(CarContractModel contract) async {
+    final data=contract.toJson();
+    for(final field in ['sellerPhotoUrl','buyerPhotoUrl']){
+      final path=data.remove(field);
+      if(path is String && path.isNotEmpty){
+        final file=File(path);
+        if(!await file.exists())throw StateError('تعذر العثور على صورة طرف العقد، أعد اختيارها');
+        if(await file.length()>2500000)throw StateError('اختر صورة أصغر من 2.5 ميغابايت');
+        data['${field}Data']=base64Encode(await file.readAsBytes());
+      }
+    }
+    return data;
+  }
+
+  Future<CarContractModel> _fromRemote(Map<String,dynamic> body)async{
+    if(body.containsKey('sellerPhotoUrlData')||body.containsKey('buyerPhotoUrlData'))return _decodeContract(body);
+    return CarContractModel.fromJson(body);
+  }
+
+  Future<CarContractModel> _decodeContract(dynamic body) async {
+    final data=Map<String,dynamic>.from(body);
+    for(final field in ['sellerPhotoUrl','buyerPhotoUrl']){
+      data.remove(field);
+      final encoded=data.remove('${field}Data');
+      if(encoded is String){
+        final bytes=base64Decode(encoded);
+        final root=await getApplicationSupportDirectory();
+        final dir=await Directory('${root.path}/contract-photos').create(recursive:true);
+        final file=File('${dir.path}/${sha256.convert(bytes)}.img');
+        if(!await file.exists())await file.writeAsBytes(bytes,flush:true);
+        data[field]=file.path;
+      }
+    }
+    return CarContractModel.fromJson(data);
+  }
+
   TenantModel _licensed(String id) {
     final shop=LocalDbService.getBox<TenantModel>('tenants').get(id);
     if(shop==null || !shop.hasActiveCarsSubscription) throw StateError('يتطلب اشتراك عقود سيارات فعّال');
@@ -38,7 +128,14 @@ class CarContractsRepository {
   }
 
   Stream<List<CarContractModel>> watchContracts(String tenantId) async* {
-    _licensed(tenantId);
+    final shop = _licensed(tenantId);
+    if (shop.usesCarsLanMaster) {
+      final lan = await LanSession.open(tenantId, 'cars');
+      yield* lan.watch('contracts').asyncMap((rows) async =>
+        (await Future.wait(rows.map((r) => _decodeContract(r['body']))))
+          ..sort((a,b) => b.createdAt.compareTo(a.createdAt)));
+      return;
+    }
     // 1. Instant local display (0ms load time - Offline first)
     yield getLocalContracts(tenantId);
 
@@ -69,10 +166,10 @@ class CarContractsRepository {
           .collection('car_contracts')
           .orderBy('createdAt', descending: true)
           .snapshots()
-          .listen((snapshot) {
+          .listen((snapshot) async {
         for (final doc in snapshot.docs) {
           final data = {'id': doc.id, ...doc.data()};
-          final contract = CarContractModel.fromJson(data);
+          final contract = await _fromRemote(data);
           _box.put(contract.id, contract);
         }
       }, onError: (e) => debugPrint('Firestore fallback sync note: $e'));
@@ -80,12 +177,17 @@ class CarContractsRepository {
   }
 
   /// Save contract locally first, then sync to cloud
-  Future<void> saveContract(String tenantId, CarContractModel contract) async {
+  Future<CarContractModel?> saveContract(String tenantId, CarContractModel contract) async {
     final shop = _licensed(tenantId);
+    if (shop.usesCarsLanMaster) {
+      final lan = await LanSession.open(tenantId, 'cars');
+      final result = await lan.submit(id: lan.newId(), writes: [lan.write('contracts',contract.id,await _encodeContract(contract))]);
+      return result == null ? null : await _decodeContract(result.single['body']);
+    }
     // 1. Local first
     await _box.put(contract.id, contract);
 
-    if (shop.effectiveCarsTier == 'A') return;
+    if (shop.effectiveCarsTier != 'D') return contract;
 
     // 2. Sync to Supabase SQL Database (New Architecture)
     try {
@@ -105,6 +207,7 @@ class CarContractsRepository {
     } catch (e) {
       debugPrint('Firestore save contract error: $e');
     }
+    return contract;
   }
 
   /// Bulk save contracts (used in Excel import)
@@ -113,12 +216,20 @@ class CarContractsRepository {
     if (!shop.isCarsExcelAllowed) throw StateError('الاستيراد غير متاح في هذه الباقة');
     if (contracts.isEmpty) return 0;
 
+    if (shop.usesCarsLanMaster) {
+      final lan = await LanSession.open(tenantId, 'cars');
+      final result = await lan.submit(id:lan.newId(), writes:[
+        for(final contract in contracts) lan.write('contracts',contract.id,await _encodeContract(contract)),
+      ]);
+      if(result==null) throw StateError('حُفظ الاستيراد كمسودة بانتظار الرئيسي');
+      return result.length;
+    }
     // Save locally
     for (final c in contracts) {
       await _box.put(c.id, c);
     }
 
-    if (shop.effectiveCarsTier != 'A') {
+    if (shop.effectiveCarsTier == 'D') {
       // Sync to Supabase
       try {
         await _supabase.batchUpsertContracts(contracts);
@@ -149,9 +260,15 @@ class CarContractsRepository {
   /// Delete contract
   Future<void> deleteContract(String tenantId, String contractId) async {
     final shop = _licensed(tenantId);
+    if (shop.usesCarsLanMaster) {
+      final lan = await LanSession.open(tenantId, 'cars');
+      final result=await lan.submit(id:lan.newId(),writes:[lan.write('contracts',contractId,null)]);
+      if(result==null) throw StateError('حُفظ طلب الحذف كمسودة بانتظار الرئيسي');
+      return;
+    }
     await _box.delete(contractId);
 
-    if (shop.effectiveCarsTier == 'A') return;
+    if (shop.effectiveCarsTier != 'D') return;
 
     // Supabase
     try {

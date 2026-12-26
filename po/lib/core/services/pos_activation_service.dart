@@ -1,8 +1,15 @@
+import 'package:gd_lan/device_seat.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_models/shared_models.dart';
 import '../providers/tenant_provider.dart';
 import 'firestore_rest_service.dart';
 import 'local_db_service.dart';
+
+String activationMessage(Object e) {
+  if (e is FormatException) return e.message;
+  if (e is SeatDenied || e is TemporaryLicenseFailure) return e.toString();
+  return 'تعذّر الاتصال بخدمة التفعيل. تحقّق من الإنترنت وحاول مجدداً.';
+}
 
 String normalizePosCode(String input) => input
     .trim()
@@ -49,18 +56,30 @@ Future<TenantModel> verifyPosCode(
   return tenant;
 }
 
-Future<void> activateCashier(
+Future<bool> approveCashierTarget(String? current, String target,
+    Future<bool> Function(String, String)? confirm) async {
+  if (current == null || current == target) return true;
+  if (confirm == null) throw const FormatException('الكود لا يخص هذا المتجر');
+  return confirm(current, target);
+}
+
+Future<bool> activateCashier(
   WidgetRef ref,
   String input, {
   String? expectedTenant,
+  Future<bool> Function(String, String)? confirmSwitch,
 }) async {
   final tenant = await verifyPosCode(
     ref.read(firestoreRestServiceProvider),
     input,
-    expectedTenant: expectedTenant,
   );
+  if (!ref.context.mounted ||
+      !await approveCashierTarget(expectedTenant, tenant.id, confirmSwitch) ||
+      !ref.context.mounted) return false;
+  await DeviceSeat.reserve(tenant.id,'pos',normalizePosCode(input));
   await LocalDbService.getBox<TenantModel>('tenants').put(tenant.id, tenant);
-  if (!ref.context.mounted) return;
+  if (!ref.context.mounted) return false;
   await ref.read(tenantIdProvider.notifier).setTenantId(tenant.id);
   if (ref.context.mounted) ref.invalidate(tenantProvider);
+  return true;
 }

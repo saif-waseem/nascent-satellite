@@ -1,3 +1,8 @@
+import 'health_bell.dart';
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import '../widgets/customer_build_stub.dart'
+    if (dart.library.io) '../widgets/customer_build_io.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -30,6 +35,7 @@ class TenantsScreen extends HookConsumerWidget {
       appBar: AppBar(
         title: Text(AppStrings.get('tenants', lang.value)),
         actions: [
+          const HealthBell(),
           IconButton(
             icon: const Icon(Icons.language),
             onPressed: () => lang.value = lang.value == 'ar' ? 'en' : 'ar',
@@ -68,10 +74,10 @@ class TenantsScreen extends HookConsumerWidget {
         ],
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: () => showDialog(
-          context: context, 
-          builder: (ctx) => AddTenantDialog(lang: lang.value)
-        ),
+        onPressed: () async{
+          final item=await showDialog<TenantModel>(context:context,builder:(_)=>AddTenantDialog(lang:lang.value));
+          if(item!=null&&context.mounted)await showDialog<void>(context:context,builder:(_)=>SubscriptionDialog(tenant:item,lang:lang.value));
+        },
         child: const Icon(Icons.add),
       ),
     );
@@ -110,16 +116,16 @@ class _TenantCard extends ConsumerWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
-                color: _getTierColor(tenant.posTier).withOpacity(0.15),
+                color: _getTierColor(tenant.effectivePosTier).withOpacity(0.15),
                 borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: _getTierColor(tenant.posTier), width: 0.8),
+                border: Border.all(color: _getTierColor(tenant.effectivePosTier), width: 0.8),
               ),
               child: Text(
-                'Tier ${tenant.posTier}',
+                'Tier ${tenant.effectivePosTier == 'C_MONTHLY' ? 'C' : tenant.effectivePosTier}',
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.bold,
-                  color: _getTierColor(tenant.posTier),
+                  color: _getTierColor(tenant.effectivePosTier),
                 ),
               ),
             ),
@@ -149,7 +155,7 @@ class _TenantCard extends ConsumerWidget {
                     tenant.posActivationCode ?? '-', isActivationCode: true),
                 _buildInfoRow(context, lang == 'ar' ? 'انتهاء الكاشير' : 'Cashier expiry',
                     tenant.posExpiryDate != null ? DateFormat('yyyy/MM/dd').format(tenant.posExpiryDate!) :
-                        (tenant.isPosEnabled ? (lang == 'ar' ? 'دائم' : 'Permanent') : '-')),
+                        (tenant.isPosEnabled ? (lang == 'ar' ? 'تاريخ غير مسجّل' : 'Date missing') : '-')),
                 const Divider(),
                 _buildInfoRow(context, lang == 'ar' ? 'كود المتجر' : 'Store code',
                     tenant.activationCode ?? '-', isActivationCode: true),
@@ -158,7 +164,7 @@ class _TenantCard extends ConsumerWidget {
                 const SizedBox(height: 8),
                 if (tenant.isCarsEnabled || (tenant.carsActivationCode != null && tenant.carsActivationCode!.isNotEmpty)) ...[
                   _buildInfoRow(context, 'انتهاء السيارات', 
-                    tenant.carsExpiryDate != null ? '${DateFormat('yyyy/MM/dd').format(tenant.carsExpiryDate!)} (${_getRemainingDays(tenant.carsExpiryDate!)})' : 'N/A'),
+                    tenant.carsExpiryDate != null ? '${DateFormat('yyyy/MM/dd').format(tenant.carsExpiryDate!)} (${_getRemainingDays(tenant.carsExpiryDate!)})' : 'تاريخ الانتهاء غير مسجّل'),
                   _buildInfoRow(context, 'كود السيارات', tenant.carsActivationCode ?? '-', isActivationCode: true),
                   const SizedBox(height: 8),
                 ],
@@ -167,6 +173,44 @@ class _TenantCard extends ConsumerWidget {
                   runSpacing: 8,
                   alignment: WrapAlignment.spaceEvenly,
                   children: [
+                    if (tenant.isStoreEnabled && isActive)
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.android),
+                        label: Text(lang == 'ar' ? 'إصدار تطبيق المتجر' : 'Build store app'),
+                        onPressed: () async {
+                          final windows = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+                          final confirmed = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: Text(lang == 'ar' ? 'إصدار تطبيق أندرويد' : 'Build Android app'),
+                              content: Text([
+                                tenant.name,
+                                'ID: ${tenant.id}',
+                                if (windows)
+                                  lang == 'ar' ? 'ستختار أيقونة المتجر ومفتاح توقيع النسخة على هذا الجهاز.' : 'Choose the launcher icon and signing key on this computer.'
+                                else
+                                  lang == 'ar' ? 'انسخ بيانات الإصدار إلى حاسوب التطوير، ثم شغّل Build-CustomerStore.ps1 من مجلد scripts.' : 'Copy the profile to the development PC clipboard, then run scripts/Build-CustomerStore.ps1.',
+                              ].join('\n')),
+                              actions: [
+                                TextButton(onPressed: () => Navigator.pop(ctx), child: Text(MaterialLocalizations.of(ctx).cancelButtonLabel)),
+                                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(windows ? (lang == 'ar' ? 'بدء الإصدار' : 'Start build') : (lang == 'ar' ? 'نسخ بيانات الإصدار' : 'Copy profile'))),
+                              ],
+                            ),
+                          );
+                          if (confirmed != true || !context.mounted) return;
+                          final profile = jsonEncode({'tenantId': tenant.id, 'name': tenant.name});
+                          try {
+                            if (windows) {
+                              await startCustomerBuild(profile);
+                            } else {
+                              await Clipboard.setData(ClipboardData(text: profile));
+                              if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(lang == 'ar' ? 'تم نسخ بيانات الإصدار' : 'Build profile copied')));
+                            }
+                          } catch (error) {
+                            if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+                          }
+                        },
+                      ),
                     FilledButton.icon(
                       onPressed: () => showDialog(
                         context: context,
@@ -219,7 +263,7 @@ class _TenantCard extends ConsumerWidget {
         return Colors.blueGrey;
       case 'B':
         return Colors.blue;
-      case 'C':
+      case 'C_MONTHLY':
         return Colors.indigo;
       case 'D':
         return Colors.purple;
@@ -268,7 +312,7 @@ class _TenantCard extends ConsumerWidget {
   }
 
   void _toggleStatus(BuildContext context, WidgetRef ref) {
-    if (tenant.isActive) {
+    Future<void> toggle(bool active)async{try{await ref.read(superAdminFirestoreServiceProvider).setTenantActiveStatus(tenant.id,active);}catch(e){if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}} if (tenant.isActive) {
       showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -278,7 +322,7 @@ class _TenantCard extends ConsumerWidget {
             TextButton(onPressed: () => Navigator.pop(ctx), child: Text(AppStrings.get('cancel', lang))),
             TextButton(
               onPressed: () {
-                ref.read(superAdminFirestoreServiceProvider).setTenantActiveStatus(tenant.id, false);
+                toggle(false);
                 Navigator.pop(ctx);
               },
               child: Text(AppStrings.get('deactivate', lang), style: const TextStyle(color: Colors.red)),
@@ -287,7 +331,7 @@ class _TenantCard extends ConsumerWidget {
         ),
       );
     } else {
-      ref.read(superAdminFirestoreServiceProvider).setTenantActiveStatus(tenant.id, true);
+      toggle(true);
     }
   }
 
@@ -304,7 +348,7 @@ class _TenantCard extends ConsumerWidget {
             ),
             TextButton(
               onPressed: () async {
-                await ref.read(superAdminFirestoreServiceProvider).deleteTenant(tenant.id);
+                try{await ref.read(superAdminFirestoreServiceProvider).deleteTenant(tenant.id);}catch(e){if(ctx.mounted)ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content:Text(e.toString())));return;}if(!ctx.mounted)return;
                 Navigator.pop(ctx);
               },
               child: Text(

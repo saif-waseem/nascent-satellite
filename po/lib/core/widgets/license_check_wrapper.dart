@@ -1,3 +1,7 @@
+import '../services/pos_transfer.dart';
+import 'package:gd_lan/seat_guard.dart';
+import 'cashier_lan_cache.dart';
+import 'package:gd_lan/lan_gate.dart';
 import '../services/pos_activation_service.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -47,7 +51,24 @@ class LicenseCheckWrapper extends ConsumerWidget {
           return _ActivationScreen(tenantId: tenant.id, isExpired: isExpired);
         }
 
-        return child;
+        return SeatGuard(
+          activate: (code) => activateCashier(ref, code, expectedTenant: tenant.id,
+            confirmSwitch: (oldId, newId) async => await showDialog<bool>(
+              context: context,
+              builder: (dialog) => AlertDialog(
+                title: const Text('تغيير المتجر على هذا الجهاز؟'),
+                content: Text('المتجر المحفوظ هو «$oldId». الرمز يتبع «$newId». سيُفتح المتجر الجديد دون نقل سجلات المتجر السابق أو تحرير مقعده.'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('إلغاء')),
+                  FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('اعتماد المتجر الجديد')),
+                ],
+              ),
+            ) ?? false,
+          ),
+          activationError: activationMessage,
+          refreshPlan:(){if(ref.context.mounted)ref.invalidate(tenantProvider);},transferData:PosTransfer(ref,tenant.id),key:ValueKey(tenant.id),tenant:tenant.id,module:'pos',tier:tenant.effectivePosTier,
+          child:tenant.usesPosLanMaster ? LanGate(monthly:tenant.effectivePosTier=='C_MONTHLY',key:ValueKey(tenant.id),tenant:tenant.id,module:'pos',child:CashierLanCache(tenant:tenant.id,child:child)) : child);
+
       },
       loading: () => Scaffold(
         body: Center(
@@ -208,7 +229,7 @@ class _ActivationScreenState extends ConsumerState<_ActivationScreen> {
     try {
       await activateCashier(ref, code, expectedTenant: widget.tenantId);
     } catch (e) {
-      final msg = e is FormatException ? e.message : 'تعذّر الاتصال لخدمة التفعيل';
+      final msg = activationMessage(e);
       if (mounted) {
         setState(() => _errorMessage = msg);
         ScaffoldMessenger.of(context).showSnackBar(

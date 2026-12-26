@@ -605,27 +605,12 @@ class ProductFormScreen extends HookConsumerWidget {
                       },
               ),
               FilledButton.icon(
-                icon: Icon(
-                  (tenant?.isPosVideoGenAllowed ?? false)
-                      ? Icons.auto_awesome
-                      : Icons.lock_outline,
-                ),
+                icon: const Icon(Icons.auto_awesome),
                 label: const Text('إنشاء إعلان من صور المنتج'),
                 style: FilledButton.styleFrom(
-                  backgroundColor: (tenant?.isPosVideoGenAllowed ?? false)
-                      ? Colors.indigo
-                      : Colors.grey.shade600,
+                  backgroundColor: Colors.indigo,
                 ),
                 onPressed: () {
-                  if (!(tenant?.isPosVideoGenAllowed ?? false)) {
-                    showTierLockedMessage(
-                      context,
-                      tenant: tenant,
-                      featureName: 'توليد إعلانات الفيديو بالذكاء الاصطناعي',
-                      minimumTier: 'C',
-                    );
-                    return;
-                  }
                   final dummyProduct = ProductModel(
                     id: '',
                     tenantId: tenantId,

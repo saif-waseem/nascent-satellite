@@ -1,3 +1,4 @@
+import 'package:gd_health/order_alerts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_models/shared_models.dart';
@@ -148,7 +149,18 @@ class FirestoreService {
         }
         final enabled = old == null || old['stockSyncEnabled'] == true;
         final saved = {...order.toJson(), if(old != null) ...{'tracking':old['tracking'] ?? order.tracking,'date':old['date'] ?? order.date.toIso8601String()}};
-        transaction.set(orderRef,{...saved,'checkoutAttempt':attempt,if(enabled) 'stockSyncEnabled':true,if(enabled) 'stockSyncPending':true},SetOptions(merge:true));
+        final fields = <String,dynamic>{
+          ...saved,
+          if(old==null) OrderAlerts.field(order.tenantId):FieldValue.serverTimestamp(),
+          'checkoutAttempt':attempt,
+          if(enabled) 'stockSyncEnabled':true,
+          if(enabled) 'stockSyncPending':true,
+        };
+        if(old==null){
+          transaction.set(orderRef,fields);
+        }else{
+          transaction.update(orderRef,fields);
+        }
         return (order: OrderModel.fromJson(saved), applied: true);
       });
       stockSync.enqueue(order.id);

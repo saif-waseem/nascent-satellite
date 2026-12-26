@@ -23,7 +23,9 @@ class AddTenantDialog extends HookConsumerWidget {
     final managerPhoneController = useTextEditingController();
     final descriptionController = useTextEditingController();
 
-    return AlertDialog(
+    final saving=useState(false),error=useState('');
+    return Directionality(textDirection:TextDirection.rtl,child:AlertDialog(
+      insetPadding:const EdgeInsets.all(12),
       title: Text(AppStrings.get('add_tenant', lang)),
       content: SingleChildScrollView(
         child: Column(
@@ -37,7 +39,7 @@ class AddTenantDialog extends HookConsumerWidget {
             const SizedBox(height: 16),
             TextField(
               controller: idController,
-              decoration: const InputDecoration(labelText: 'Store ID (e.g. store_name_id)'),
+              decoration: const InputDecoration(labelText: 'معرّف فريد مثل saif_store'),
             ),
             const SizedBox(height: 16),
             TextField(
@@ -45,6 +47,7 @@ class AddTenantDialog extends HookConsumerWidget {
               decoration: InputDecoration(labelText: AppStrings.get('admin_id', lang)),
             ),
             const SizedBox(height: 16),
+            ExpansionTile(title:const Text('تفاصيل إضافية اختيارية'),tilePadding:EdgeInsets.zero,children:[
             TextField(
               controller: logoController,
               decoration: InputDecoration(labelText: AppStrings.get('logo_url', lang)),
@@ -92,16 +95,19 @@ class AddTenantDialog extends HookConsumerWidget {
                 helperText: 'HEX: #RRGGBB',
               ),
             ),
+            ]),
           ],
         ),
       ),
       actions: [
+        if(error.value.isNotEmpty)Text(error.value,style:TextStyle(color:Theme.of(context).colorScheme.error)),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: Text(AppStrings.get('cancel', lang)),
         ),
         FilledButton(
-          onPressed: () async {
+          onPressed: saving.value?null:() async {
+            if(!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(idController.text.trim())){error.value='استخدم أحرفاً إنجليزية وأرقاماً أو _ دون فراغات';return;}
             if (nameController.text.trim().isEmpty || idController.text.trim().isEmpty || adminIdController.text.trim().isEmpty) {
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -111,6 +117,7 @@ class AddTenantDialog extends HookConsumerWidget {
               return;
             }
             
+            saving.value=true;
             try {
               final service = ref.read(superAdminFirestoreServiceProvider);
               
@@ -131,18 +138,16 @@ class AddTenantDialog extends HookConsumerWidget {
               );
               
               await service.addTenant(newTenant);
-              if (context.mounted) Navigator.pop(context);
+              if (context.mounted) Navigator.pop(context,newTenant);
             } catch (e) {
               if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('حدث خطأ أثناء الإضافة: $e')),
-                );
+                saving.value=false;error.value=e.toString();
               }
             }
           },
           child: Text(AppStrings.get('save', lang)),
         ),
       ],
-    );
+    ));
   }
 }

@@ -56,7 +56,8 @@ class ProductWorkbook {
     'Description': 'description',
   };
 
-  static Uint8List export(List<ProductModel> products) {
+  static Uint8List export(List<ProductModel> products, {bool asCsv = false}) {
+    final records = <List<Object?>>[headers.values.toList()];
     final book = x.Excel.createExcel();
     final sheet = book[book.getDefaultSheet()!];
     sheet.appendRow(headers.values.map(x.TextCellValue.new).toList());
@@ -92,6 +93,10 @@ class ProductWorkbook {
       };
       void row(Map<String, Object?> extra) {
         final data = {...base, ...extra};
+        if (asCsv) {
+          records.add([for (final key in headers.keys) data[key]]);
+          return;
+        }
         sheet.appendRow([
           for (final key in headers.keys)
             switch (data[key]) {
@@ -131,6 +136,7 @@ class ProductWorkbook {
         }
       }
     }
+    if (asCsv) return Uint8List.fromList(utf8.encode('\uFEFF'+csv.encode(records)));
     return Uint8List.fromList(book.encode()!);
   }
 

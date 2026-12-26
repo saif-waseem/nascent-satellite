@@ -4,3 +4,6 @@ verify_jwt = false
 
 [functions.buyer-account]
 verify_jwt = false
+
+[functions.device-license]
+verify_jwt = false

@@ -1,4 +1,4 @@
-﻿import java.util.Base64
+import java.util.Base64
 
 plugins {
     id("com.android.application")
@@ -29,16 +29,27 @@ android {
         resValue("string", "buyer_facebook_id", "fb$facebookId")
         resValue("string", "buyer_facebook_token", socialDefines["FACEBOOK_CLIENT_TOKEN"] ?: "unconfigured")
 
-        applicationId = "com.saas.ecommerce.user_app.landan"
+        applicationId = socialDefines["STORE_PACKAGE"] ?: "com.saas.ecommerce.user_app.landan"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (System.getenv("GD_STORE_KEY_FILE") != null) {
+            create("customer") {
+                storeFile = file(System.getenv("GD_STORE_KEY_FILE"))
+                keyAlias = System.getenv("GD_STORE_KEY_ALIAS")
+                storePassword = System.getenv("GD_STORE_KEY_PASSWORD")
+                keyPassword = System.getenv("GD_STORE_ENTRY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (socialDefines.containsKey("STORE_PACKAGE")) signingConfigs.getByName("customer") else signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -51,4 +62,10 @@ android {
 
 flutter {
     source = "../.."
+}
+android.sourceSets.getByName("main").java.srcDir("../../../gd_health/order_android")
+dependencies {
+    implementation("androidx.work:work-runtime:2.8.1")
+    implementation("com.google.firebase:firebase-auth:24.2.0")
+    implementation("com.google.firebase:firebase-firestore:26.6.0")
 }

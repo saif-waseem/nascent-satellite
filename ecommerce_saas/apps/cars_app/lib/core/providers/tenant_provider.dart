@@ -1,5 +1,6 @@
+import 'package:gd_lan/device_seat.dart';
 import 'dart:async';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import '../services/cars_license.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_models/shared_models.dart';
@@ -39,19 +40,15 @@ final tenantProvider = StreamProvider<TenantModel?>((ref) async* {
   final id=ref.watch(tenantIdProvider);
   if(id.isEmpty) {yield null;return;}
   final box=LocalDbService.getBox<TenantModel>('tenants');
-  var current=box.get(id);
+  final saved=box.get(id);
+  var current=saved?.withDevicePlan('cars',await DeviceSeat.cached(id,'cars'));
+  if(current!=null && saved!=current)await box.put(id,current);
   if(current!=null) yield current;
   while(ref.mounted) {
     try {
-      final doc=await FirebaseFirestore.instance.collection('tenants').doc(id)
-          .get(const GetOptions(source:Source.server)).timeout(const Duration(seconds:8));
-      if(doc.exists) {
-        final data=doc.data()!.map((k,v)=>MapEntry(k,v is Timestamp?v.toDate():v));
-        current=TenantModel.fromJson({...data,'id':id});
-      } else {
-        current=await CarsSupabaseService().getTenant(id);
-      }
+      current=await readCarsLicense(id:id) ?? await CarsSupabaseService().getTenant(id);
       if(!ref.mounted) return;
+      current=current?.withDevicePlan('cars',await DeviceSeat.cached(id,'cars'));
       if(current==null) {await box.delete(id);} else {await box.put(id,current);}
     } catch(_) {
       current ??= await CarsSupabaseService().getTenant(id);

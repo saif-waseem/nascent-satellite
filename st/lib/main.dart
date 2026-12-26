@@ -1,3 +1,5 @@
+import 'package:gd_health/order_alerts.dart';
+import 'package:gd_health/gd_health.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -21,6 +23,7 @@ final localCacheServiceProvider = Provider((ref) => LocalCacheService());
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+    Health.install('admin',const int.fromEnvironment('GD_BUILD',defaultValue:3),online:true);
   runApp(const MaterialApp(home: Scaffold(body: Center(child: CircularProgressIndicator()))));
 
   try {
@@ -68,6 +71,7 @@ void main() async {
       child: isConfigured ? const StoreAdminApp() : const ConfigErrorApp(),
     ));
   } catch (error, stack) {
+    Health.record('startup');
     debugPrint('$error\n$stack');
     runApp(MaterialApp(home: Scaffold(body: Center(child: SelectableText('تعذّر بدء التشغيل\n$error')))));
   }
@@ -135,6 +139,7 @@ class _StoreAdminAppState extends ConsumerState<StoreAdminApp> {
     // Listen for tenant changes to initialize notifications
     ref.listen<AsyncValue<TenantModel?>>(tenantProvider, (prev, next) {
       next.whenData((tenant) {
+        OrderAlerts.watch(tenant!=null && tenant.isActive?tenant.id:'');
         if (tenant != null && (prev?.value == null || prev?.value?.id != tenant.id)) {
            final notifService = ref.read(notificationServiceProvider);
            notifService.initialize(tenant.id);
@@ -233,4 +238,3 @@ class _StoreAdminAppState extends ConsumerState<StoreAdminApp> {
     );
   }
 }
-

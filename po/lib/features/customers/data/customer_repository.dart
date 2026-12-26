@@ -1,3 +1,5 @@
+import '../../../core/services/previous_ledger.dart';
+import 'package:gd_lan/gd_lan.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_models/shared_models.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -13,6 +15,7 @@ class CustomerRepository {
 
   CustomerRepository(this._ref);
 
+  bool _onLan(String tenant) => LocalDbService.getBox<TenantModel>('tenants').get(tenant)?.usesPosLanMaster == true;
   Box<CustomerModel> get _customerBox => LocalDbService.getBox<CustomerModel>('customers');
 
   Future<List<CustomerModel>> getAllCustomersFuture(String tenantId) async {
@@ -23,6 +26,7 @@ class CustomerRepository {
 
     // Background fetch
     _fetchCustomersRemote(tenantId);
+    PreviousLedger().readMissing(tenantId,'customers').catchError((Object e){debugPrint('Legacy ledger: $e');});
     
     return cached;
   }
@@ -79,6 +83,7 @@ class CustomerRepository {
     final id = customer.id.isEmpty ? DateTime.now().millisecondsSinceEpoch.toString() : customer.id;
     final finalCustomer = customer.copyWith(id: id, tenantId: tenantId, createdAt: DateTime.now());
     
+    if(_onLan(tenantId))await (await LanSession.open(tenantId,'pos')).setBody('customers',id,finalCustomer.toJson());
     await _customerBox.put(id, finalCustomer);
 
     if (LocalDbService.storesOnlyLocally(tenantId)) return;
@@ -91,6 +96,7 @@ class CustomerRepository {
   }
 
   Future<void> updateCustomer(String tenantId, CustomerModel customer) async {
+    if(_onLan(tenantId))await (await LanSession.open(tenantId,'pos')).setBody('customers',customer.id,customer.toJson());
     await _customerBox.put(customer.id, customer);
 
     if (LocalDbService.storesOnlyLocally(tenantId)) return;
@@ -107,6 +113,7 @@ class CustomerRepository {
     if (customer == null) return;
 
     final updated = customer.copyWith(loyaltyPoints: newPoints);
+    if(_onLan(tenantId))await (await LanSession.open(tenantId,'pos')).setBody('customers',customerId,updated.toJson());
     await _customerBox.put(customerId, updated);
 
     if (LocalDbService.storesOnlyLocally(tenantId)) return;
@@ -126,6 +133,7 @@ class CustomerRepository {
   }
 
   Future<void> deleteCustomer(String tenantId, String customerId) async {
+    if(_onLan(tenantId))await (await LanSession.open(tenantId,'pos')).setBody('customers',customerId,null);
     await _customerBox.delete(customerId);
 
     if (LocalDbService.storesOnlyLocally(tenantId)) return;

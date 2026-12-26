@@ -1,3 +1,5 @@
+import 'package:gd_lan/local_books.dart';
+import '../../../core/providers/tenant_provider.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_models/shared_models.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -12,10 +14,12 @@ class ExpenseRepository {
   FirestoreRestService get _restService => _ref.read(firestoreRestServiceProvider);
 
   ExpenseRepository(this._ref);
+  String? get localTenant => _ref.read(tenantProvider).value?.usesPosLanMaster == true?_ref.read(tenantIdProvider):null;
 
   Box<ExpenseModel> get _expenseBox => LocalDbService.getBox<ExpenseModel>('expenses');
 
   Future<List<ExpenseModel>> getExpenses(String tenantId) async {
+    if(tenantId==localTenant){return LocalBooks(tenantId).list('expenses',ExpenseModel.fromJson);}
     final cached = _expenseBox.values.where((e) => e.tenantId == tenantId).toList()
       ..sort((a, b) => b.date.compareTo(a.date));
     
@@ -49,6 +53,7 @@ class ExpenseRepository {
   }
 
   Future<void> addExpense(String tenantId, ExpenseModel expense) async {
+    if(tenantId==localTenant){await LocalBooks(tenantId).save('expenses',expense.id,expense.toJson());return;}
     final id = expense.id.isEmpty ? DateTime.now().millisecondsSinceEpoch.toString() : expense.id;
     final finalExpense = expense.copyWith(id: id, tenantId: tenantId);
     
@@ -64,6 +69,7 @@ class ExpenseRepository {
   }
 
   Future<void> deleteExpense(String tenantId, String expenseId) async {
+    if(tenantId==localTenant){await LocalBooks(tenantId).remove('expenses',expenseId);return;}
     await _expenseBox.delete(expenseId);
 
     if (LocalDbService.storesOnlyLocally(tenantId)) return;
@@ -75,4 +81,3 @@ class ExpenseRepository {
     );
   }
 }
-

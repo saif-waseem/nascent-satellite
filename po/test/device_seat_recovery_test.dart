@@ -13,6 +13,30 @@ void main() {
     'capacity': 2,
     'expiry': '2099-01-01T00:00:00Z',
   };
+  test(
+    'damaged cache never opens a store or causes a startup exception',
+    () async {
+      for (final bad in [
+        '{',
+        '[]',
+        jsonEncode({...seat, 'expiry': 'bad'}),
+        jsonEncode({...seat, 'capacity': '2'}),
+        jsonEncode({...seat, 'transfer': 'invalid'}),
+        jsonEncode({
+          ...seat,
+          'transfer': {'pending': true},
+        }),
+        jsonEncode({'tier': 'A', 'allowed': true}),
+      ]) {
+        FlutterSecureStorage.setMockInitialValues({
+          'seat/pos/shop': bad,
+          'seat/cars/shop': jsonEncode(seat),
+        });
+        expect(await DeviceSeat.cached('shop', 'pos'), isNull);
+        expect(await DeviceSeat.cached('shop', 'cars'), seat);
+      }
+    },
+  );
   group('local device licensing', () {
     late HttpServer server;
     final requests = <Map<String, dynamic>>[];
@@ -32,6 +56,18 @@ void main() {
         await r.response.close();
       });
     });
+    test(
+      'malformed refresh cannot replace a working offline license',
+      () async {
+        replies.addAll([
+          (200, seat),
+          (200, {...seat, 'expiry': 'corrupt'}),
+        ]);
+        await DeviceSeat.reserve('store', 'pos', 'fixture');
+        await expectLater(DeviceSeat.check('store', 'pos'), throwsStateError);
+        expect(await DeviceSeat.cached('store', 'pos'), seat);
+      },
+    );
     tearDown(() async {
       await server.close(force: true);
     });

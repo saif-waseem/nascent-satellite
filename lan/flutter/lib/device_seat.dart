@@ -30,6 +30,16 @@ class DeviceSeat {
     defaultValue: 'sb_publishable_wVnAoc2K3TewY6Wpb0-D4Q_fX94VBMH',
   );
   static final _keys = <String, Future<String>>{};
+  static Future<String> _deviceKey(String module) async {
+    final pending = _keys.putIfAbsent(module, () => _device(module));
+    try {
+      return await pending;
+    } catch (_) {
+      if (identical(_keys[module], pending)) _keys.remove(module);
+      rethrow;
+    }
+  }
+
   static Future<String> _device(String module) async {
     final existing = await _vault.read(key: 'seat_key_$module');
     if (existing != null) return existing;
@@ -127,8 +137,7 @@ class DeviceSeat {
       'tenant': tenant,
       'module': module,
       'action': ownerToken == null ? 'transfer' : 'manageTransfer',
-      if (ownerToken == null)
-        'device': await _keys.putIfAbsent(module, () => _device(module)),
+      if (ownerToken == null) 'device': await _deviceKey(module),
     }, firebaseToken: ownerToken);
     if (data['error'] != null)
       throw StateError('تعذّر نقل الباقة (${data['error']})');
@@ -157,12 +166,41 @@ class DeviceSeat {
     }, firebaseToken: token);
   }
 
+  // Validate both freshly received and stored responses. A malformed
+  // value must never erase a valid license or turn into an unlimited one.
+  static bool _validSeat(Map<String, dynamic> seat) {
+    const tiers = {'A', 'B', 'C_MONTHLY', 'D'};
+    final capacity = seat['capacity'];
+    final expiry = seat['expiry'];
+    final transfer = seat['transfer'];
+    return seat['allowed'] == true &&
+        tiers.contains(seat['tier']) &&
+        seat.containsKey('expiry') &&
+        (expiry == null ||
+            (expiry is String && DateTime.tryParse(expiry) != null)) &&
+        (capacity == null ||
+            (capacity is int && (capacity == -1 || capacity > 0))) &&
+        (transfer == null ||
+            (transfer is Map<String, dynamic> &&
+                transfer['pending'] == true &&
+                transfer['id'] is String &&
+                (transfer['id'] as String).isNotEmpty &&
+                tiers.contains(transfer['source']) &&
+                tiers.contains(transfer['target'])));
+  }
+
   static Future<Map<String, dynamic>?> cached(
     String tenant,
     String module,
   ) async {
     final stored = await _vault.read(key: 'seat/$module/$tenant');
-    return stored == null ? null : jsonDecode(stored) as Map<String, dynamic>;
+    if (stored == null) return null;
+    try {
+      final seat = jsonDecode(stored);
+      return seat is Map<String, dynamic> && _validSeat(seat) ? seat : null;
+    } on FormatException {
+      return null;
+    }
   }
 
   static Future<void> check(String tenant, String module) async {
@@ -175,7 +213,7 @@ class DeviceSeat {
   }
 
   static Future<void> reserve(String tenant, String module, String code) async {
-    final device = await _keys.putIfAbsent(module, () => _device(module));
+    final device = await _deviceKey(module);
     final decision = await _call({
       'action': 'seat',
       'tenant': tenant,
@@ -183,7 +221,8 @@ class DeviceSeat {
       'device': device,
       'code': code,
     });
-    if (decision['allowed'] != true) throw StateError('لم يتم اعتماد الجهاز');
+    if (!_validSeat(decision))
+      throw StateError('تعذّر التحقق من استجابة الترخيص');
     await _vault.write(
       key: 'seat/$module/$tenant',
       value: jsonEncode(decision),

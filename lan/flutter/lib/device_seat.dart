@@ -46,10 +46,13 @@ class DeviceSeat {
     Map<String, dynamic> data, {
     String? firebaseToken,
   }) async {
+    // A seat is unique per tenant, module and device. Replay the same
+    // request once if the response was lost after registration.
     final retry =
-        firebaseToken != null &&
-        (data['action'] == 'configure' ||
-            ['status', 'begin'].contains(data['op']));
+        data['action'] == 'seat' ||
+        (firebaseToken != null &&
+            (data['action'] == 'configure' ||
+                ['status', 'begin'].contains(data['op'])));
     for (var attempt = 0; ; attempt++) {
       try {
         return await _send(data, firebaseToken);

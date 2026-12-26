@@ -2,7 +2,7 @@
 
 **المرحلة الحالية هي إصلاح الأعطال على [fixes](https://github.com/saif-waseem/nascent-satellite/tree/fixes).** نسخة [development](https://github.com/saif-waseem/nascent-satellite/tree/development) محفوظة للإضافات بعد اكتمال الإصلاحات. يبقى [main](https://github.com/saif-waseem/nascent-satellite/tree/main) للإصدارات المعتمدة فقط.
 
-من الهاتف، افتح [تكليف Gemini على فرع الإصلاحات](https://github.com/saif-waseem/nascent-satellite/blob/fixes/GEMINI.md) و[سجل التسليمات](https://github.com/saif-waseem/nascent-satellite/tree/fixes/docs/handoffs).
+من الهاتف، افتح [المتبقي والمنجز](docs/handoffs/CODEX-002.md) و[تكليف Gemini على فرع الإصلاحات](https://github.com/saif-waseem/nascent-satellite/blob/fixes/GEMINI.md) و[سجل التسليمات](https://github.com/saif-waseem/nascent-satellite/tree/fixes/docs/handoffs).
 
 نقطة البداية للكاشير هي [po](po). صفحة [خريطة العمل](docs/WORK_MAP.md) تحدد التطبيقات المفعلة ومسارات البيانات والاختبارات. راجع [تسليم Codex](docs/handoffs/CODEX-001.md) ثم [طلب المراجعة من Gemini](GEMINI.md).
 

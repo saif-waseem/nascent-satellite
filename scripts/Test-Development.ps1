@@ -16,6 +16,9 @@ try {
         flutter pub get @options
         if ($LASTEXITCODE) { $failed += "$app dependencies"; continue }
         $testOptions = @()
+        if ($app -eq 'po') {
+            $testOptions += '--dart-define=SUPABASE_URL=http://127.0.0.1:38972'
+        }
         if ($app -eq 'ecommerce_saas/apps/super_admin') {
             $testOptions += '--dart-define=SUPABASE_URL=http://127.0.0.1:38971'
         }

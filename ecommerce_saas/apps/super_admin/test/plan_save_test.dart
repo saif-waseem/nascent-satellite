@@ -45,36 +45,37 @@ void main() {
     },
   );
   const endpoint = String.fromEnvironment('SUPABASE_URL');
-  test(
-    'gateway failure on publish retries once with identical request',
-    () async {
-      final server = await HttpServer.bind(
-        InternetAddress.loopbackIPv4,
-        Uri.parse(endpoint).port,
-      );
-      addTearDown(() => server.close(force: true));
-      final bodies = <String>[];
-      server.listen((r) async {
-        bodies.add(await utf8.decoder.bind(r).join());
-        r.response.statusCode = bodies.length == 1 ? 504 : 200;
-        r.response.write(
-          bodies.length == 1 ? 'gateway timeout' : '{"saved":true}',
+  for (final status in [503, 504])
+    test(
+      'gateway $status failure on publish retries once with identical request',
+      () async {
+        final server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          Uri.parse(endpoint).port,
         );
-        await r.response.close();
-      });
-      await DeviceSeat.configure(
-        token: 'fixture',
-        tenant: 'shop',
-        module: 'pos',
-        tier: 'B',
-        capacity: 2,
-        active: true,
-        code: 'fixture',
-        expiry: DateTime.utc(2030),
-      );
-      expect(bodies.length, 2);
-      expect(bodies.first, bodies.last);
-    },
-    skip: endpoint != 'http://127.0.0.1:38971',
-  );
+        addTearDown(() => server.close(force: true));
+        final bodies = <String>[];
+        server.listen((r) async {
+          bodies.add(await utf8.decoder.bind(r).join());
+          r.response.statusCode = bodies.length == 1 ? status : 200;
+          r.response.write(
+            bodies.length == 1 ? 'gateway timeout' : '{"saved":true}',
+          );
+          await r.response.close();
+        });
+        await DeviceSeat.configure(
+          token: 'fixture',
+          tenant: 'shop',
+          module: 'pos',
+          tier: 'B',
+          capacity: 2,
+          active: true,
+          code: 'fixture',
+          expiry: DateTime.utc(2030),
+        );
+        expect(bodies.length, 2);
+        expect(bodies.first, bodies.last);
+      },
+      skip: endpoint != 'http://127.0.0.1:38971',
+    );
 }

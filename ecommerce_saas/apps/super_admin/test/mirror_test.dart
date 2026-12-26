@@ -5,6 +5,7 @@ import 'package:super_admin/core/services/super_admin_firestore_service.dart';
 
 class Remote extends LicenseGateway {
   bool offline = false;
+  bool loseConfirmation = false;
   int sends = 0;
   final plans = <String, PlanStatus>{};
   @override
@@ -14,6 +15,7 @@ class Remote extends LicenseGateway {
     sends++;
     if (offline) throw StateError('504');
     plans[key] = {...plan, 'pending': false};
+    if (loseConfirmation) throw StateError('503');
   }
 }
 
@@ -93,6 +95,43 @@ void main() {
     );
     expect((await db.collection('activation_logs').get()).docs.length, 1);
   });
+  test(
+    '503 after remote commit and restart cannot renew twice or change a different module',
+    () async {
+      final t = await svc.readTenantForLicensing('test');
+      final previousCars = {...remote.plans['cars']!};
+      remote.loseConfirmation = true;
+      await expectLater(
+        svc.changeSubscription(
+          t,
+          'pos',
+          tier: 'B',
+          limit: 3,
+          delta: 7,
+          excel: true,
+          branches: false,
+          grace: 0,
+        ),
+        throwsA(isA<SyncPending>()),
+      );
+      final committed = {...remote.plans['pos']!};
+      final fresh = SuperAdminFirestoreService(db, remote);
+      remote.loseConfirmation = false;
+      await fresh.retryPending();
+      await fresh.retryPending();
+      expect(remote.plans['pos'], committed);
+      expect(remote.sends, 2);
+      expect(remote.plans['cars'], previousCars);
+      final current = await fresh.readTenantForLicensing('test');
+      expect(
+        current.posExpiryDate,
+        t.posExpiryDate!.add(const Duration(days: 7)),
+      );
+      expect(current.posActivationCode, t.posActivationCode);
+      expect(current.posDeviceLimit, 3);
+      expect((await db.collection('activation_logs').get()).docs.length, 1);
+    },
+  );
   test('disable, restore and reduce cars', () async {
     await svc.setTenantActiveStatus('test', false);
     expect(remote.plans.values.every((v) => v['active'] == false), true);

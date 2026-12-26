@@ -60,8 +60,12 @@ class _SeatGuardState extends State<SeatGuard> {
       await DeviceSeat.check(widget.tenant, widget.module);
       license = await DeviceSeat.cached(widget.tenant, widget.module);
       error = null;
-      if (mounted && license?['transfer']==null && (license?['tier']!=widget.tier ||
-          license?['expiry']!=before?['expiry'] || license?['capacity']!=before?['capacity'] || before?['transfer']!=null)) {
+      if (mounted &&
+          license?['transfer'] == null &&
+          (license?['tier'] != widget.tier ||
+              license?['expiry'] != before?['expiry'] ||
+              license?['capacity'] != before?['capacity'] ||
+              before?['transfer'] != null)) {
         widget.refreshPlan?.call();
       }
     } on SeatDenied catch (e) {
@@ -78,6 +82,27 @@ class _SeatGuardState extends State<SeatGuard> {
     }
   }
 
+  Future<void> _refreshAfterTransfer() async {
+    // A background check may still be returning the pre-transfer state.
+    if (checking) {
+      throw const FormatException(
+        'يجري تحديث الترخيص. انتظر لحظة ثم حاول مجدداً.',
+      );
+    }
+    await validate();
+    if (!mounted || entry) return;
+    if (error != null || license == null) {
+      throw const FormatException(
+        'تعذّر تحديث الترخيص. تحقّق من الإنترنت ثم أعد المحاولة.',
+      );
+    }
+    if (license?['transfer'] != null) {
+      throw const FormatException(
+        'لم يصل تحديث الباقة بعد. حاول تحديث الترخيص مجدداً.',
+      );
+    }
+  }
+
   @override
   void dispose() {
     Health.permitCloud(false);
@@ -90,7 +115,14 @@ class _SeatGuardState extends State<SeatGuard> {
   Widget build(BuildContext context) {
     final expiry = DateTime.tryParse(license?['expiry']?.toString() ?? '');
     final pending = license?['transfer'];
-    Health.permitCloud(widget.tier=='D'&&license?['tier']=='D'&&license?['allowed']==true&&pending==null&&expiry!=null&&expiry.isAfter(DateTime.now()));
+    Health.permitCloud(
+      widget.tier == 'D' &&
+          license?['tier'] == 'D' &&
+          license?['allowed'] == true &&
+          pending == null &&
+          expiry != null &&
+          expiry.isAfter(DateTime.now()),
+    );
     if (pending is Map<String, dynamic> &&
         widget.transferData != null &&
         (expiry == null || DateTime.now().isBefore(expiry))) {
@@ -99,7 +131,7 @@ class _SeatGuardState extends State<SeatGuard> {
         tenant: widget.tenant,
         module: widget.module,
         job: pending,
-        onFinished:validate,
+        onFinished: _refreshAfterTransfer,
         data: widget.transferData!,
       );
     }
@@ -143,9 +175,14 @@ class _SeatGuardState extends State<SeatGuard> {
                       try {
                         final activate = widget.activate;
                         if (activate != null) {
-                          if (!await activate(input.text.trim()) || !mounted) return;
+                          if (!await activate(input.text.trim()) || !mounted)
+                            return;
                         } else {
-                          await DeviceSeat.reserve(widget.tenant, widget.module, input.text.trim());
+                          await DeviceSeat.reserve(
+                            widget.tenant,
+                            widget.module,
+                            input.text.trim(),
+                          );
                         }
                         license = await DeviceSeat.cached(
                           widget.tenant,
@@ -156,15 +193,21 @@ class _SeatGuardState extends State<SeatGuard> {
                         ready = true;
                         error = null;
                         input.clear();
-                        if(mounted) widget.refreshPlan?.call();
+                        if (mounted) widget.refreshPlan?.call();
                       } catch (e) {
-      Health.record('license');
+                        Health.record('license');
                         error = widget.activationError?.call(e) ?? e.toString();
                       } finally {
                         if (mounted) setState(() => checking = false);
                       }
                     },
-              child: Text(checking ? 'جارٍ التحقق…' : entry ? 'اعتماد هذا الجهاز' : 'تحديث الترخيص'),
+              child: Text(
+                checking
+                    ? 'جارٍ التحقق…'
+                    : entry
+                    ? 'اعتماد هذا الجهاز'
+                    : 'تحديث الترخيص',
+              ),
             ),
           ],
         ),

@@ -45,6 +45,7 @@ class TransferPage extends StatefulWidget {
   final RecordMap job;
   final TransferData data;
   final Future<void> Function()? onFinished;
+  final Future<RecordMap> Function()? readStatus;
   const TransferPage({
     super.key,
     required this.tenant,
@@ -52,6 +53,7 @@ class TransferPage extends StatefulWidget {
     required this.job,
     required this.data,
     this.onFinished,
+    this.readStatus,
   });
   @override
   State<TransferPage> createState() => _TransferPageState();
@@ -139,6 +141,47 @@ class _TransferPageState extends State<TransferPage> {
     }
   }
 
+  Future<RecordMap> status() => widget.readStatus?.call() ?? call('status');
+
+  Future<void> refreshLicense() async {
+    final refresh = widget.onFinished;
+    if (!mounted || refresh == null) return;
+    try {
+      await refresh();
+    } catch (e) {
+      if (!mounted) return;
+      message = e is FormatException
+          ? e.message
+          : 'تعذّر تحديث الترخيص. تحقّق من الاتصال ثم حاول مجدداً.';
+    }
+  }
+
+  Future<void> closeJob(String summary) async {
+    // Never replay an import when only the post-transfer refresh failed.
+    done = true;
+    prepared = null;
+    if (mounted) setState(() => completion = summary);
+    await refreshLicense();
+  }
+
+  String completion = '';
+
+  Future<void> updateStatus() async {
+    final update = await status();
+    if (update['pending'] == false) {
+      await closeJob(
+        'انتهى طلب النقل. يمكنك متابعة تحديث الترخيص دون نقل البيانات مجدداً.',
+      );
+    } else if (update['pending'] == true && update['id'] == job['id']) {
+      job = update;
+      if (job['selected'] != true || job['remaining'] != 0) prepared = null;
+    } else if (update['pending'] == true && update['id'] != null) {
+      await closeJob('تغيّر طلب النقل. حدّث الترخيص لعرض الطلب الجديد.');
+    } else {
+      throw StateError('تعذّر التحقق من حالة النقل.');
+    }
+  }
+
   Future<void> ready() async {
     await widget.data.checkPending();
     if (source == 'D') {
@@ -210,7 +253,11 @@ class _TransferPageState extends State<TransferPage> {
   Future<void> finish() async {
     final rows = prepared!;
     await widget.data.checkPending();
-    final current = await call('status');
+    final current = await status();
+    if (current['pending'] == false) {
+      await closeJob('انتهى طلب النقل. حدّث الترخيص للمتابعة.');
+      return;
+    }
     if (current['id'] != job['id'] ||
         current['selected'] != true ||
         current['remaining'] != 0)
@@ -269,12 +316,12 @@ class _TransferPageState extends State<TransferPage> {
       );
     final result = await call('finish', {'verified': true, 'parts': parts});
     if (result['completed'] != true) throw StateError('تحقق من حالة الطلب');
-    done = true;
-    message =
-        'اكتمل التحقق من النقل. حدّث الترخيص للمتابعة.' +
-        (result['retainUntil'] == null
-            ? ''
-            : ' نسخة الاسترجاع متاحة حتى ${result['retainUntil']}');
+    await closeJob(
+      'اكتمل التحقق من النقل.' +
+          (result['retainUntil'] == null
+              ? ''
+              : ' نسخة الاسترجاع متاحة حتى ${result['retainUntil']}'),
+    );
   }
 
   @override
@@ -343,15 +390,7 @@ class _TransferPageState extends State<TransferPage> {
                 'أجهزة تنتظر التأكيد: ${job['remaining']} · أكمل من الجهاز الرئيسي',
               ),
             TextButton(
-              onPressed: () => run(() async {
-                final update = await call('status');
-                if (update['pending'] == true) {
-                  job = update;
-                } else {
-                  done = true;
-                  message = 'انتهى الطلب. حدّث الترخيص.';
-                }
-              }),
+              onPressed: () => run(updateStatus),
               child: const Text('تحديث الحالة'),
             ),
             if (prepared != null) ...[
@@ -364,9 +403,13 @@ class _TransferPageState extends State<TransferPage> {
             ],
           ],
           if (busy) LinearProgressIndicator(value: progress),
+          if (done) Text(completion),
           Text(message),
-          if(done && !busy && widget.onFinished!=null)
-            FilledButton(onPressed:()=>run(widget.onFinished!),child:const Text('تحديث الترخيص والمتابعة')),
+          if (done && !busy && widget.onFinished != null)
+            FilledButton(
+              onPressed: () => run(refreshLicense),
+              child: const Text('تحديث الترخيص والمتابعة'),
+            ),
         ],
       ),
     );

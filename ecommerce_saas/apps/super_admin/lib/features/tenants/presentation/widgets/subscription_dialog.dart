@@ -557,7 +557,6 @@ class SubscriptionDialog extends HookConsumerWidget {
                                     ),
                                   if (!store &&
                                       different &&
-                                      remote != null &&
                                       remoteDate != null &&
                                       remote['pending'] != true &&
                                       remote['active'] ==

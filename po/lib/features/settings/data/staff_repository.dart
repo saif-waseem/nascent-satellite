@@ -3,25 +3,118 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_models/shared_models.dart';
 import 'package:uuid/uuid.dart';
 import '../../../core/providers/tenant_provider.dart';
-import '../../../core/services/firestore_rest_service.dart';
+import 'package:gd_lan/device_seat.dart';
+import 'package:gd_lan/master_setup.dart';
+import '../../../core/providers/permissions_provider.dart';
 import '../../../core/services/local_db_service.dart';
 
-final staffRepositoryProvider = Provider((ref) {
-  final tenant = ref.watch(tenantProvider).asData?.value;
-  return StaffRepository(
-    tenant,
-    cloud: tenant?.isPosCloudAllowed == true
-        ? ref.watch(firestoreRestServiceProvider)
-        : null,
-  );
-});
+typedef StaffCall =
+    Future<Map<String, dynamic>> Function(
+      String shop,
+      Map<String, dynamic> request,
+    );
+
+bool canManageStaff(StaffMemberModel s, List<PosRoleModel> roles) {
+  if (!s.isActive || (s.pinCode ?? '').isEmpty) return false;
+  final name = s.roleName.toLowerCase();
+  final role = roles
+      .where((r) => r.tenantId == s.tenantId && r.name.toLowerCase() == name)
+      .firstOrNull;
+  return role == null
+      ? name == 'admin'
+      : role.permissions.contains('manageSettings');
+}
+
+// Stream reads must not depend on the write guard that checks those same streams.
+final staffReaderProvider = Provider<StaffRepository>(
+  (ref) => StaffRepository(ref.watch(tenantProvider).asData?.value),
+);
+
+final Provider<StaffRepository> staffRepositoryProvider =
+    Provider<StaffRepository>((ref) {
+      final tenant = ref.watch(tenantProvider).asData?.value;
+      return StaffRepository(
+        tenant,
+        authorizedActor: () {
+          if (tenant == null || ref.read(tenantIdProvider) != tenant.id)
+            return null;
+          final active = ref.read(currentStaffProvider);
+          final staff = ref.read(staffListProvider(tenant.id)).asData?.value;
+          final roles = ref.read(roleListProvider(tenant.id)).asData?.value;
+          return active != null &&
+                  staff != null &&
+                  staff.contains(active) &&
+                  roles != null &&
+                  canManageStaff(active, roles)
+              ? active
+              : null;
+        },
+      );
+    });
 
 class StaffRepository {
   final TenantModel? tenant;
-  final FirestoreRestService? cloud;
+  final StaffCall call;
+  final StaffMemberModel? Function()? authorizedActor;
   final LocalBooks Function(String) books;
 
-  StaffRepository(this.tenant, {this.cloud, this.books = LocalBooks.new});
+  StaffRepository(
+    this.tenant, {
+    this.call = DeviceSeat.staff,
+    this.authorizedActor,
+    this.books = LocalBooks.new,
+  });
+
+  Future<void> setupManager(
+    String shop,
+    String code,
+    String name,
+    String pin,
+  ) async {
+    final plan = _plan(shop);
+    if (!RegExp(r'^[A-F0-9]{20}$').hasMatch(code) ||
+        name.trim().isEmpty ||
+        name.length > 120 ||
+        !RegExp(r'^[0-9]{4,6}$').hasMatch(pin)) {
+      throw StateError('أدخل رمز الاعتماد والاسم ورمز دخول من 4 إلى 6 أرقام');
+    }
+    if (plan.usesPosLanMaster && !masterConfigured(shop)) {
+      throw StateError('أكمل الإعداد على الحاسبة الرئيسية');
+    }
+    if (plan.usesPosLanMaster) await books(shop).checkPrimary();
+    final roles = await watchRoles(shop).first;
+    if ((await watchStaff(shop).first).any((s) => canManageStaff(s, roles))) {
+      throw StateError('يوجد مدير بالفعل');
+    }
+    final approval = await call(shop, {
+      'op': 'bootstrap',
+      'tier': plan.effectivePosTier,
+      'code': code,
+      if (plan.isPosCloudAllowed) ...{'name': name.trim(), 'pin': pin},
+    });
+    final id = approval['id'];
+    if (id is! String || !RegExp(r'^[a-f0-9-]{36}$').hasMatch(id))
+      throw StateError('لم يصل اعتماد المدير');
+    if (plan.isPosCloudAllowed) return;
+    final manager = StaffMemberModel(
+      id: id,
+      tenantId: shop,
+      name: name.trim(),
+      roleName: 'admin',
+      pinCode: pin,
+      createdAt: DateTime.now(),
+    );
+    if (plan.usesPosLanMaster) {
+      await books(shop).approveManager(manager.toJson());
+    } else {
+      final staff = LocalDbService.getBox<StaffMemberModel>('staff');
+      if (staff.values.any(
+        (s) => s.tenantId == shop && canManageStaff(s, roles),
+      ))
+        throw StateError('يوجد مدير بالفعل');
+      await staff.put('$shop/$id', manager);
+    }
+  }
 
   TenantModel _plan(String id) {
     final t = tenant;
@@ -48,15 +141,8 @@ class StaffRepository {
           .watch(table, decode)
           .map((rows) => rows.where((r) => owner(r) == id).toList());
     } else if (plan.isPosCloudAllowed) {
-      final docs = await cloud!.runQuery(table, {
-        'where': {
-          'fieldFilter': {
-            'field': {'fieldPath': 'tenantId'},
-            'op': 'EQUAL',
-            'value': {'stringValue': id},
-          },
-        },
-      });
+      final result = await call(id, {'op': 'list', 'table': table});
+      final docs = (result['rows'] as List).cast<Map<String, dynamic>>();
       yield docs.where((d) => d['tenantId'] == id).map(decode).toList();
     } else {
       final box = LocalDbService.getBox<T>(table);
@@ -94,27 +180,45 @@ class StaffRepository {
         originalId.contains('/')) {
       throw StateError('سجل غير صالح لهذا المتجر');
     }
+    final actor = authorizedActor?.call();
+    if (actor == null ||
+        actor.tenantId != shop ||
+        !actor.isActive ||
+        (actor.pinCode ?? '').isEmpty) {
+      throw StateError('يتطلب هذا التغيير مديراً معتمداً');
+    }
+    if (table == 'staff' &&
+        originalId == actor.id &&
+        (data == null ||
+            data['isActive'] == false ||
+            data['roleName'] != actor.roleName)) {
+      throw StateError('لا يمكن إلغاء صلاحيات الحساب المستخدم');
+    }
+    if (table == 'roles' &&
+        data != null &&
+        const {
+          'admin',
+          'manager',
+          'cashier',
+        }.contains(data['name'].toString().trim().toLowerCase())) {
+      throw StateError('هذا الاسم محجوز');
+    }
     final id = originalId.isEmpty ? const Uuid().v4() : originalId;
     final body = data == null ? null : {...data, 'id': id};
     if (plan.usesPosLanMaster) {
-      final lan = books(shop);
-      if (body == null) {
-        await lan.remove(table, id);
-      } else {
-        await lan.save(table, id, body);
-      }
+      await books(
+        shop,
+      ).writePersonnel(table, id, body, actor.id, actor.pinCode!);
     } else if (plan.isPosCloudAllowed) {
-      if (cloud?.authToken == null)
-        throw StateError('أعد الاتصال لحفظ التعديلات');
-      if (body == null) {
-        await cloud!.deleteDocument('$table/$id');
-      } else {
-        await cloud!.setDocument(
-          '$table/$id',
-          body,
-          isUpdate: originalId.isNotEmpty,
-        );
-      }
+      final confirmation = await call(shop, {
+        'op': body == null ? 'delete' : 'save',
+        'table': table,
+        'id': id,
+        'actor': actor.id,
+        'pin': actor.pinCode,
+        if (body != null) 'row': body,
+      });
+      if (confirmation['saved'] != true) throw StateError('تعذر تأكيد الحفظ');
     } else {
       final box = LocalDbService.getBox<T>(table);
       // Earlier transfers stored staff under the bare ID. Keep that key only for its owner.
@@ -162,9 +266,9 @@ class StaffRepository {
 
 final roleListProvider = StreamProvider.autoDispose
     .family<List<PosRoleModel>, String>(
-      (ref, id) => ref.watch(staffRepositoryProvider).watchRoles(id),
+      (ref, id) => ref.watch(staffReaderProvider).watchRoles(id),
     );
 final staffListProvider = StreamProvider.autoDispose
     .family<List<StaffMemberModel>, String>(
-      (ref, id) => ref.watch(staffRepositoryProvider).watchStaff(id),
+      (ref, id) => ref.watch(staffReaderProvider).watchStaff(id),
     );

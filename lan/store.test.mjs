@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {LanStore} from './store.mjs';
 import {serve} from './server.mjs';
 import {createHash, randomBytes} from 'node:crypto';
-import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import https from 'node:https';
@@ -21,7 +21,7 @@ test('two independent TLS clients, one remaining item, ACK retry, restart and te
   let db,server,port;
   async function start(){
     db=new LanStore(cfg.database,'test');
-    server=serve(db,{key:readFileSync(cfg.key),cert:p.certificate},cfg.devices);
+    server=serve(db,{key:readFileSync(cfg.key),cert:p.certificate},cfg.devices,{},dir);
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     port=server.address().port;
   }
@@ -40,13 +40,30 @@ test('two independent TLS clients, one remaining item, ACK retry, restart and te
     {collection:'roles',id:'r',base:0,body:{id:'r',tenantId:'test',name:'reports',permissions:['viewReports']}},
     {collection:'staff',id:'s',base:0,body:{id:'s',tenantId:'test',roleName:'reports'}}
   ]};
-  assert.equal((await request(p.token,personnel)).status,200);
+  const url='/v1/personnel';
+  assert.equal((await request(p.token,null,'/v1/info')).personnel,1);
+  assert.equal((await request(p.token,personnel)).status,403);
+  const id='01234567-1234-1234-1234-123456789012';
+  const actor={id,pin:'1234'};
+  const setup={tenant:'test',id:'first',personnel:{bootstrap:true},writes:[
+    {collection:'staff',id,base:0,body:{tenantId:'test',id,roleName:'admin',pinCode:actor.pin}}
+  ]};
+  assert.equal((await request(token2,setup,url)).status,403);
+  writeFileSync(join(dir,'manager-'+id+'.approval'),id);
+  assert.equal((await request(p.token,setup,url)).status,200);
+  assert.equal((await request(p.token,setup,url)).status,403);
+  for(const w of personnel.writes){
+    const change={...personnel,id:'save-'+w.id,writes:[w]};
+    assert.equal((await request(p.token,change,url)).status,403);
+    assert.equal((await request(p.token,{...change,personnel:{...actor,pin:'invalid'}},url)).status,403);
+    assert.equal((await request(p.token,{...change,personnel:actor},url)).status,200);
+  }
   const branch=await request(token2,null,'/v1/changes?after=0');
   const role=branch.rows.find(r=>r.collection==='roles');
-  assert.equal(role.body.name,branch.rows.find(r=>r.collection==='staff').body.roleName);
-  assert.equal((await request(token2,{tenant:'test',id:'role-edit',writes:[
+  assert.equal(role.body.name,branch.rows.find(r=>r.collection==='staff'&&r.id==='s').body.roleName);
+  assert.equal((await request(token2,{tenant:'test',id:'role-edit',personnel:actor,writes:[
     {collection:'roles',id:'r',base:role.revision,body:{...role.body,permissions:[]}}
-  ]})).status,200);
+  ]},url)).status,200);
   const commands=[0,1].map(n=>({tenant:'test',id:'invoice'+n,sale:{id:'sale'+n,tenantId:'test',items:[{productId:'book',quantity:1}]}}));
   const tokens=[p.token,token2];
   const results=await Promise.all(commands.map((c,i)=>request(tokens[i],c)));

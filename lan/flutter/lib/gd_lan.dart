@@ -170,6 +170,20 @@ class LanSession {
     final row=_box.get(_rowKey(collection,id));
     return {'collection':collection,'id':id,'base':row==null || jsonDecode(row)['revision']==-1?0:jsonDecode(row)['revision'],'body':body};
   }
+  Future<void> checkPersonnelSupport() async {
+    final info=await _request(_http,profile,'GET','/v1/info',null);
+    if(info['tenant']!=tenant||info['module']!='pos'||info['personnel']!=1){
+      throw StateError('حدّث خدمة الكاشير على الرئيسي وأعد تشغيلها قبل استخدام الرمز');
+    }
+  }
+  // Personnel changes require a live manager. Never persist their PIN in a retry draft.
+  Future<void> commitPersonnel(RecordMap change,RecordMap proof) async {
+    final result=await _request(_http,profile,'POST','/v1/personnel',{
+      'id':newId(),'tenant':tenant,'generation':_box.get('generation'),
+      'writes':[change],'personnel':proof,
+    });
+    await _apply(result['rows']);
+  }
   Future<List?> submit({required String id,List<RecordMap>? writes,RecordMap? sale}) async {
     final key='draft/$id';
     final encoded=_box.get(key)??jsonEncode({'id':id,'tenant':tenant,'generation':_box.get('generation'),if(writes!=null)'writes':writes,if(sale!=null)'sale':sale});

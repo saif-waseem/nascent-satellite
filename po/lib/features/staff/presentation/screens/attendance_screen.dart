@@ -4,6 +4,7 @@ import 'package:local_auth/local_auth.dart';
 import 'package:shared_models/shared_models.dart';
 import '../../../../core/providers/tenant_provider.dart';
 import '../../../settings/data/staff_repository.dart';
+import '../../../common/presentation/widgets/staff_roles_tab.dart';
 import '../../data/attendance_repository.dart';
 import '../../../../core/providers/permissions_provider.dart';
 
@@ -30,8 +31,8 @@ class AttendanceScreen extends ConsumerWidget {
           ),
         ],
       ),
-      floatingActionButton: isManagerial ? FloatingActionButton.extended(
-        onPressed: () => _showAddStaffDialog(context, ref, tenantId),
+      floatingActionButton: currentStaff!=null && (currentStaff.pinCode??'').isNotEmpty && ref.watch(permissionsProvider).contains(PosPermission.manageSettings) ? FloatingActionButton.extended(
+        onPressed: () => showStaffEditor(context,tenantId),
         icon: const Icon(Icons.person_add),
         label: const Text('إضافة موظف'),
       ) : null,
@@ -60,82 +61,6 @@ class AttendanceScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _showAddStaffDialog(BuildContext context, WidgetRef ref, String tenantId) async {
-    final nameController = TextEditingController();
-    final roleController = TextEditingController(text: 'كاشير');
-    final pinController = TextEditingController();
-    final salaryController = TextEditingController(text: '500000');
-    final cycleController = TextEditingController(text: '30');
-    final requiredDaysController = TextEditingController(text: '20');
-
-    return showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('إضافة موظف جديد'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(controller: nameController, decoration: const InputDecoration(labelText: 'الاسم', border: OutlineInputBorder())),
-              const SizedBox(height: 16),
-              TextField(controller: roleController, decoration: const InputDecoration(labelText: 'الوظيفة', border: OutlineInputBorder())),
-              const SizedBox(height: 16),
-              TextField(controller: pinController, decoration: const InputDecoration(labelText: 'كود PIN (أرقام)', border: OutlineInputBorder()), keyboardType: TextInputType.number),
-              const Padding(padding: EdgeInsets.symmetric(vertical: 8.0), child: Divider()),
-              TextField(controller: salaryController, decoration: const InputDecoration(labelText: 'الراتب المستحق', border: OutlineInputBorder()), keyboardType: TextInputType.number),
-              const SizedBox(height: 16),
-              TextField(
-                controller: cycleController, 
-                decoration: const InputDecoration(
-                  labelText: 'دورة الراتب (أيام)', 
-                  helperText: 'عدد أيام الشهر (مثلاً 30). ضع 0 إذا كان العمل باليومية فقط.', 
-                  border: OutlineInputBorder()
-                ), 
-                keyboardType: TextInputType.number
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: requiredDaysController, 
-                decoration: const InputDecoration(
-                  labelText: 'أيام الحضور المطلوبة', 
-                  helperText: 'عدد الأيام/الشفتات الواجب إكمالها في الدورة للحصول على الراتب الكامل',
-                  border: OutlineInputBorder()
-                ), 
-                keyboardType: TextInputType.number
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
-          FilledButton(
-            onPressed: () async {
-              if (nameController.text.isEmpty || pinController.text.isEmpty) return;
-              
-              final newStaff = StaffMemberModel(
-                id: '',
-                tenantId: tenantId,
-                name: nameController.text,
-                roleName: roleController.text,
-                pinCode: pinController.text,
-                createdAt: DateTime.now(),
-                salaryAmount: double.tryParse(salaryController.text) ?? 500000,
-                salaryCycleDays: int.tryParse(cycleController.text) ?? 30,
-                requiredDaysForSalary: int.tryParse(requiredDaysController.text) ?? 20,
-              );
-
-              await ref.read(staffRepositoryProvider).saveStaff(newStaff);
-              if (context.mounted) {
-                Navigator.pop(context);
-                ref.invalidate(staffListProvider(tenantId));
-              }
-            },
-            child: const Text('حفظ'),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class _StaffAttendanceCard extends ConsumerWidget {

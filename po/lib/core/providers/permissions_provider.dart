@@ -54,13 +54,16 @@ final permissionsProvider = Provider<Set<PosPermission>>((ref) {
   
   final customRole = customRoles.where((r) => r.name.toLowerCase() == staff.roleName.toLowerCase()).firstOrNull;
   if (customRole != null) {
+    if (customRole.permissions.contains('manageSettings') && !canManageStaff(staff,customRoles)) {
+      return const <PosPermission>{};
+    }
     return PosPermission.values.where((p) => customRole.permissions.contains(p.name)).toSet();
   }
 
   // 2. Fallback to hardcoded defaults (admin, manager, cashier)
   switch (staff.roleName.toLowerCase()) {
     case 'admin':
-      return PosPermission.values.toSet();
+      return canManageStaff(staff,customRoles) ? PosPermission.values.toSet() : const <PosPermission>{};
     case 'manager':
       return {
         PosPermission.viewSales,

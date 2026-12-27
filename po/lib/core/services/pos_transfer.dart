@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:gd_lan/device_seat.dart';
 import 'package:gd_lan/transfer.dart';
 import 'package:gd_lan/gd_lan.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -103,7 +104,9 @@ class PosTransfer extends TransferData {
     final rest = ref.read(firestoreRestServiceProvider);
     final rows = <RecordMap>[];
     for (final e in names.entries) {
-      final docs = await rest.fetchTransferRows(e.value, tenant);
+      final docs = const {'staff','roles'}.contains(e.key)
+          ? await DeviceSeat.staffRows(tenant,e.key)
+          : await rest.fetchTransferRows(e.value, tenant);
       for (final doc in docs) {
         if (doc['tenantId'] != tenant) throw StateError('سجل من متجر آخر');
         final dynamic record = switch (e.key) {
@@ -210,7 +213,14 @@ class PosTransfer extends TransferData {
             throw StateError('حركة بلا حساب');
           path = "${body['collection']}/${body['account']}/transactions/$id";
         }
-        await ref.read(firestoreRestServiceProvider).setDocument(path, body);
+        if (name == 'staff' || name == 'roles') {
+          final result = await DeviceSeat.staff(tenant, {
+            'op':'import','table':name,'id':id,'row':body,
+          });
+          if (result['saved'] != true) throw StateError('تعذر تأكيد نقل الموظفين');
+        } else {
+          await ref.read(firestoreRestServiceProvider).setDocument(path, body);
+        }
       }
       if ((name == 'products' || name == 'categories') &&
           !sqlIds.contains((name, id))) {

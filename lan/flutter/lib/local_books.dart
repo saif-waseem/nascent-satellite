@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+import 'master_setup.dart';
 import 'gd_lan.dart';
 
 class LocalBooks {
@@ -18,6 +21,38 @@ class LocalBooks {
     await lan.setBody(collection,key,{...data,'id':key,'tenantId':tenant});
   }
   Future<void> remove(String collection,String id)async=> (await session).setBody(collection,id,null);
+  Future<void> writePersonnel(String table,String id,RecordMap? data,String actor,String pin) async {
+    final lan=await session;
+    await lan.commitPersonnel(lan.write(table,id,data),{'id':actor,'pin':pin});
+  }
+  Future<void> checkPrimary() async {
+    if(!masterConfigured(tenant)){
+      throw StateError('الاعتماد من الحاسبة الرئيسية فقط');
+    }
+    final lan=await session;
+    final folder='${Platform.environment['LOCALAPPDATA']}/GD ART/LAN/$tenant';
+    final config=jsonDecode(await File('$folder/server.json').readAsString());
+    if(config['tenant']!=tenant||lan.profile['certificate']!=await File('$folder/cert.pem').readAsString()){
+      throw StateError('تحقق من اتصال الحاسبة بالرئيسي');
+    }
+    await lan.checkPersonnelSupport();
+    await lan.refresh();
+  }
+  Future<void> approveManager(RecordMap data) async {
+    final id=data['id'] as String;
+    if(!masterConfigured(tenant)||!RegExp(r'^[a-f0-9-]{36}$').hasMatch(id)){
+      throw StateError('الاعتماد من الحاسبة الرئيسية فقط');
+    }
+    final lan=await session;
+    final folder='${Platform.environment['LOCALAPPDATA']}/GD ART/LAN/$tenant';
+    final receipt=File('$folder/manager-$id.approval');
+    await receipt.writeAsString(id,flush:true);
+    try{
+      await lan.commitPersonnel(lan.write('staff',id,data),{'bootstrap':true});
+    }finally{
+      if(await receipt.exists())await receipt.delete();
+    }
+  }
   Future<void> record(String collection,String id,double amount,String type,String? note) async {
     if(!amount.isFinite||amount<=0)throw StateError('المبلغ غير صالح');
     final lan=await session;

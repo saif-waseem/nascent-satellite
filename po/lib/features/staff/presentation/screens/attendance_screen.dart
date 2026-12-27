@@ -115,7 +115,8 @@ class _StaffAttendanceCard extends ConsumerWidget {
 
   Future<void> _handleCheckIn(BuildContext context, WidgetRef ref, String tenantId) async {
     final pin = await _showPinDialog(context);
-    if (pin != staff.pinCode) {
+    if (!context.mounted || pin == null || ref.read(tenantIdProvider) != tenantId) return;
+    if (pin != (staff.pinCode ?? '')) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('كود PIN خاطئ'), backgroundColor: Colors.red));
       }
@@ -130,12 +131,14 @@ class _StaffAttendanceCard extends ConsumerWidget {
       checkIn: DateTime.now(),
     ));
 
+    if (!context.mounted) return;
     ref.invalidate(activeAttendanceProvider((tenantId: tenantId, staffId: staff.id)));
   }
 
   Future<void> _handleCheckOut(BuildContext context, WidgetRef ref, AttendanceModel active, String tenantId) async {
     final pin = await _showPinDialog(context);
-    if (pin != staff.pinCode) {
+    if (!context.mounted || pin == null || ref.read(tenantIdProvider) != tenantId) return;
+    if (pin != (staff.pinCode ?? '')) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('كود PIN خاطئ'), backgroundColor: Colors.red));
       }
@@ -143,10 +146,24 @@ class _StaffAttendanceCard extends ConsumerWidget {
     }
 
     await ref.read(attendanceRepositoryProvider).checkOut(tenantId, active.id, DateTime.now());
+    if (!context.mounted) return;
     ref.invalidate(activeAttendanceProvider((tenantId: tenantId, staffId: staff.id)));
   }
 
   Future<String?> _showPinDialog(BuildContext context) async {
+    // Null always cancels. Only explicit confirmation can return an empty string.
+    if ((staff.pinCode ?? '').isEmpty) {
+      return showDialog<String>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text('تأكيد التسجيل للموظف ${staff.name}'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, ''), child: const Text('تأكيد')),
+          ],
+        ),
+      );
+    }
     // Try Biometric first if on mobile
     try {
       final auth = LocalAuthentication();
@@ -164,6 +181,7 @@ class _StaffAttendanceCard extends ConsumerWidget {
       debugPrint('Biometric auth error: $e');
     }
 
+    if (!context.mounted) return null;
     final controller = TextEditingController();
     return showDialog<String>(
       context: context,

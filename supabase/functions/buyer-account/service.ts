@@ -112,7 +112,9 @@ const CORS = {
     "authorization,apikey,content-type,x-buyer-token",
   "Content-Type": "application/json",
 };
-async function user(token: string) {
+export { request as firestoreRequest, db as staffDatabase };
+
+export async function firebaseIdentity(token: string) {
   const key = "AIzaSyCjmGWBANCyPt3sFF6L7Cxp1N1I_w_E5Ws";
   const r = await fetch(
     "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" + key,
@@ -123,7 +125,11 @@ async function user(token: string) {
     },
   );
   requireThat(r.ok, 401, "سجّل الدخول بالبريد مجددًا");
-  const u = (await r.json()).users?.[0];
+  return (await r.json()).users?.[0];
+}
+
+async function user(token: string) {
+  const u = await firebaseIdentity(token);
   requireThat(
     u?.emailVerified === true && !u.disabled,
     403,

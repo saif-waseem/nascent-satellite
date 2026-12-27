@@ -1,0 +1,22 @@
+param(
+  [string]$WorkDirectory = (Join-Path ([IO.Path]::GetTempPath()) 'gd-staff-emulator'),
+  [string]$FirebaseCli
+)
+$ErrorActionPreference = 'Stop'
+$source = Split-Path $PSScriptRoot
+New-Item -ItemType Directory -Path $WorkDirectory -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $source 'supabase/functions/pos-staff/service.ts'),(Join-Path $source 'ecommerce_saas/firestore.rules'),(Join-Path $PSScriptRoot 'staff-emulator.test.mjs') -Destination $WorkDirectory -Force
+Push-Location $WorkDirectory
+try {
+  if (!(Test-Path 'node_modules/@firebase/rules-unit-testing')) {
+    npm.cmd install --ignore-scripts --no-audit --no-fund @firebase/rules-unit-testing@5.0.2 firebase@12.19.0
+    if ($LASTEXITCODE) {throw 'Test dependencies unavailable'}
+  }
+  Set-Content -LiteralPath firebase.json -Value '{"emulators":{"firestore":{"host":"127.0.0.1","port":18786},"ui":{"enabled":false}},"firestore":{"rules":"firestore.rules"}}' -Encoding utf8
+  $parameters = @('emulators:exec','--only','firestore','--project','demo-gd-pos','node --test staff-emulator.test.mjs')
+  if ($FirebaseCli) { node $FirebaseCli @parameters }
+  else { npx.cmd --yes firebase-tools@15.37.0 @parameters }
+  if ($LASTEXITCODE) {throw 'Staff emulator tests failed'}
+} finally {
+  Pop-Location
+}

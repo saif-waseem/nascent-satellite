@@ -96,13 +96,15 @@ service cloud.firestore {
       allow read, write: if isTenantUser();
     }
 
+    // Only the seat-checked pos-staff service may use these collections.
     match /staff/{staffId} {
-      allow read: if true;
-      allow write: if isTenantUser();
+      allow read, write: if false;
     }
-
     match /roles/{roleId} {
-      allow read, write: if isTenantUser();
+      allow read, write: if false;
+    }
+    match /pos_manager_setup/{grantId} {
+      allow read, write: if false;
     }
 
     match /attendance/{attendanceId} {

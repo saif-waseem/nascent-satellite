@@ -5,5 +5,9 @@ verify_jwt = false
 [functions.buyer-account]
 verify_jwt = false
 
+[functions.pos-staff]
+# The handler checks the registered POS seat or the Firebase license owner.
+verify_jwt = false
+
 [functions.device-license]
 verify_jwt = false

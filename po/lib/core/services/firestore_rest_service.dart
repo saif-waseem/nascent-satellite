@@ -138,19 +138,20 @@ class FirestoreRestService {
   }
 
   Future<void> deleteDocument(String path) async {
+    final requireAck = const {'products', 'categories', 'staff', 'roles'}.contains(path.split('/').first);
     if (authToken == null) {
-      if ((path.startsWith('products/') || path.startsWith('categories/'))) throw NetworkError();
+      if (requireAck) throw NetworkError();
       return;
     }
     try {
       final response = await http.delete(Uri.parse('$baseUrl/$path?key=$apiKey'), headers: _headers);
       if (![200,204,404].contains(response.statusCode)) {
-        if((path.startsWith('products/') || path.startsWith('categories/'))) throw NetworkError();
+        if(requireAck) throw NetworkError();
         debugPrint('REST ERROR: deleteDocument failed ${response.statusCode}: ${response.body}');
       }
     } catch (e) {
       debugPrint('REST ERROR: deleteDocument($path) -> $e');
-      if((path.startsWith('products/') || path.startsWith('categories/'))) rethrow;
+      if(requireAck) rethrow;
     }
   }
 

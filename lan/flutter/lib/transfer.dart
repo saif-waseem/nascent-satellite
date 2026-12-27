@@ -336,6 +336,7 @@ class _TransferPageState extends State<TransferPage> {
       'debts': 'حركات الديون',
       'expenses': 'المصروفات',
       'staff': 'الموظفون',
+      'roles': 'أدوار الموظفين',
       'contracts': 'العقود',
     };
     final counts = <String, int>{};

@@ -59,6 +59,8 @@ void main() {
     });
     
     // Register Adapters
+    Hive.registerAdapter(StaffMemberModelAdapter());
+    Hive.registerAdapter(PosRoleModelAdapter());
     Hive.registerAdapter(ProductModelAdapter());
     Hive.registerAdapter(ProductVariantAdapter());
     Hive.registerAdapter(ProductStorageLocationAdapter());
@@ -74,6 +76,7 @@ void main() {
     Hive.registerAdapter(PurchaseInvoiceStatusAdapter());
     await Hive.openBox<SupplierModel>('suppliers');
     await Hive.openBox<StaffMemberModel>('staff');
+    await Hive.openBox<PosRoleModel>('roles');
     await Hive.openBox<String>('debt_history');
     await Hive.openBox<ExpenseModel>('expenses');
     await Hive.openBox<PurchaseInvoiceModel>('purchases');
@@ -92,6 +95,31 @@ void main() {
     await Hive.box<TenantModel>('tenants').clear();
     await Hive.box<SalesInvoiceModel>('sales').clear();
     await Hive.box<SyncQueueItem>('sync_queue').clear();
+  });
+
+  testWidgets('staff and role survive a repeatable tier transfer', (tester) async {
+    late WidgetRef scope;
+    await tester.pumpWidget(ProviderScope(child: Consumer(builder: (_, ref, child) {
+      scope = ref;
+      return const SizedBox();
+    })));
+    await tester.runAsync(() async {
+      final transfer = PosTransfer(scope, 't');
+      final staff = Hive.box<StaffMemberModel>('staff');
+      final roles = Hive.box<PosRoleModel>('roles');
+      await staff.put('s', StaffMemberModel(id: 's', tenantId: 't', name: 'test', roleName: 'reports', createdAt: DateTime(2025)));
+      await roles.put('t/r', const PosRoleModel(id: 'r', tenantId: 't', name: 'reports', permissions: ['viewReports']));
+      final rows = await transfer.read(false);
+      expect(rows.map((r) => r['collection']), unorderedEquals(['staff','roles']));
+      await staff.clear();
+      await roles.clear();
+      await transfer.save(rows, false);
+      await transfer.save(rows, false);
+      expect(fingerprint(await transfer.read(false)),fingerprint(rows));
+      expect(staff.get('t/s')!.roleName,roles.get('t/r')!.name);
+      await staff.clear();
+      await roles.clear();
+    });
   });
 
   testWidgets('offline balance and ledger survive transfer retries and reject overwrite',(tester)async{

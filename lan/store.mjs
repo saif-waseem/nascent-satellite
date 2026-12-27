@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 
 export class Conflict extends Error {}
 const fail = message => { throw new Conflict(message); };
-const collections = new Set(['products','categories','customers','suppliers','expenses','contracts','sales','settings','purchases','debts','shifts','staff']);
+const collections = new Set(['products','categories','customers','suppliers','expenses','contracts','sales','settings','purchases','debts','shifts','staff','roles']);
 function validId(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 256;
 }

@@ -49,7 +49,7 @@ void main() {
               permissionsProvider.overrideWithValue({}),
               categoriesProvider.overrideWith((ref) => Stream.value([])),
               suppliersFutureProvider.overrideWith((ref) async => []),
-              staffListProvider('test').overrideWith((ref) async => []),
+              staffListProvider('test').overrideWith((ref) => Stream.value([])),
               shiftHistoryFutureProvider(
                 'test',
               ).overrideWith((ref) async => []),

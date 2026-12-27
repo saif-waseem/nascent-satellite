@@ -9,7 +9,7 @@ import {isDeepStrictEqual} from 'node:util';
 export function transfer(store,module,records){
   if(!['pos','cars'].includes(module))throw Error('module');
   const db=store.db;
-  const allowed=module==='cars'?['contracts']:['sales','purchases','customers','suppliers','expenses','categories','products','staff','debts','settings','shifts'];
+  const allowed=module==='cars'?['contracts']:['sales','purchases','customers','suppliers','expenses','categories','products','staff','roles','debts','settings','shifts'];
   metadata(db);
   db.exec('BEGIN IMMEDIATE');
   try{

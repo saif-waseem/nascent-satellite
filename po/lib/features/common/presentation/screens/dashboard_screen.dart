@@ -39,6 +39,17 @@ class DashboardScreen extends HookConsumerWidget {
     final tenantId = ref.watch(tenantIdProvider);
     final tenantAsync = ref.watch(tenantProvider);
     final staffAsync = ref.watch(staffListProvider(tenantId));
+    ref.listen(staffListProvider(tenantId), (_, next) {
+      final active = ref.read(currentStaffProvider);
+      if (active == null || next.isLoading) return;
+      final updated = next.asData?.value.where((s) =>
+          s.id == active.id && s.tenantId == tenantId && s.isActive).firstOrNull;
+      if (updated != active) {
+        ref.read(currentStaffProvider.notifier).set(
+          updated?.pinCode == active.pinCode ? updated : null,
+        );
+      }
+    });
     final currentStaff = ref.watch(currentStaffProvider);
     final syncStatus = ref.watch(syncStatusProvider);
 
@@ -290,7 +301,13 @@ class DashboardScreen extends HookConsumerWidget {
             ),
             const SizedBox(height: 32),
             staffAsync.when(
-              data: (list) => Wrap(
+              data: (list) => !list.any((s) => s.isActive)
+                  ? TextButton.icon(
+                      icon: const Icon(Icons.badge_outlined),
+                      label: const Text('لا يوجد موظف نشط. افتح الإعدادات ثم اختر الموظفين والأدوار'),
+                      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())),
+                    )
+                  : Wrap(
                 spacing: 12,
                 runSpacing: 12,
                 alignment: WrapAlignment.center,

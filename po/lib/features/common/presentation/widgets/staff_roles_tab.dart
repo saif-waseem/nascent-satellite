@@ -174,8 +174,12 @@ class _StaffManagementView extends ConsumerWidget {
     );
 
     if (confirmed == true) {
-      await ref.read(staffRepositoryProvider).deleteStaff(tenantId, staff.id);
-      ref.invalidate(staffListProvider(tenantId));
+      try {
+        await ref.read(staffRepositoryProvider).deleteStaff(tenantId, staff.id);
+        if (context.mounted) ref.invalidate(staffListProvider(tenantId));
+      } catch (_) {
+        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('لم يتأكد الحفظ. تحقق من الاتصال بالجهاز الرئيسي أو الخدمة وراجع التعديلات المعلقة.')));
+      }
     }
   }
 }
@@ -246,8 +250,12 @@ class _RoleDefinitionsView extends ConsumerWidget {
     );
 
     if (confirmed == true) {
-      await ref.read(staffRepositoryProvider).deleteRole(tenantId, role.id);
-      ref.invalidate(roleListProvider(tenantId));
+      try {
+        await ref.read(staffRepositoryProvider).deleteRole(tenantId, role.id);
+        if (context.mounted) ref.invalidate(roleListProvider(tenantId));
+      } catch (_) {
+        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('لم يتأكد الحفظ. تحقق من الاتصال بالجهاز الرئيسي أو الخدمة وراجع التعديلات المعلقة.')));
+      }
     }
   }
 }
@@ -382,10 +390,13 @@ class _StaffFormDialog extends HookConsumerWidget {
                 dailyShiftCount: 1, // Fixed to 1 as requested to simplify
               );
               await ref.read(staffRepositoryProvider).saveStaff(newStaff);
+              if (!context.mounted) return;
               ref.invalidate(staffListProvider(tenantId));
-              if (context.mounted) Navigator.pop(context);
+              Navigator.pop(context);
+            } catch (_) {
+              if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('لم يتأكد الحفظ. تحقق من الاتصال بالجهاز الرئيسي أو الخدمة وراجع التعديلات المعلقة.')));
             } finally {
-              isLoading.value = false;
+              if (context.mounted) isLoading.value = false;
             }
           },
           child: isLoading.value ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('حفظ'),
@@ -454,9 +465,13 @@ class _RoleFormDialog extends HookConsumerWidget {
                 permissions: selectedPermissions.value.toList(),
               );
               await ref.read(staffRepositoryProvider).saveRole(tenantId, newRole);
-              if (context.mounted) Navigator.pop(context);
+              if (!context.mounted) return;
+              ref.invalidate(roleListProvider(tenantId));
+              Navigator.pop(context);
+            } catch (_) {
+              if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('لم يتأكد الحفظ. تحقق من الاتصال بالجهاز الرئيسي أو الخدمة وراجع التعديلات المعلقة.')));
             } finally {
-              isLoading.value = false;
+              if (context.mounted) isLoading.value = false;
             }
           },
           child: const Text('حفظ'),

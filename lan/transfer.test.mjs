@@ -5,10 +5,11 @@ import {transfer} from './transfer.mjs';
 test('tier import is repeatable and never replays a sale or payment',t=>{
  const s=new LanStore(':memory:','t');t.after(()=>s.db.close());
  const row=(collection,id,fields)=>({collection,id,body:{id,tenantId:'t',...fields}});
- const rows=[row('sales','a',{receiptNumber:'99'}),row('customers','c',{balance:9}),row('debts','d',{account:'c',amount:3,type:'payment'})];
+ const rows=[row('sales','a',{receiptNumber:'99'}),row('roles','r',{name:'reports'}),row('staff','s',{roleName:'reports'}),row('customers','c',{balance:9}),row('debts','d',{account:'c',amount:3,type:'payment'})];
  const first=transfer(s,'pos',rows);
  assert.deepEqual(transfer(s,'pos',rows),first);
  assert.equal(first[0].body.balance,9);
+ assert.equal(first.find(r=>r.collection==='roles').body.name,first.find(r=>r.collection==='staff').body.roleName);
  assert.equal(s.db.prepare("select number from sequences where collection='sales'").get().number,99);
  assert.throws(()=>transfer(s,'pos',[row('products','x',{}),row('customers','c',{balance:10})]));
  assert.throws(()=>transfer(s,'pos',[row('sales','b',{tenantId:'other'})]));

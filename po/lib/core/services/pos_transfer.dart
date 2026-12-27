@@ -23,6 +23,7 @@ class PosTransfer extends TransferData {
     'suppliers': 'suppliers',
     'expenses': 'expenses',
     'staff': 'staff',
+    'roles': 'roles',
   };
   @override
   Future<void> checkPending() async {
@@ -41,7 +42,7 @@ class PosTransfer extends TransferData {
       for (final row in insert ?? <RecordMap>[]) {
         if (row['collection'] != name) continue;
         final id = row['id'] as String;
-        final key = name == 'categories' ? '$tenant/$id' : id;
+        final key = const {'categories', 'staff', 'roles'}.contains(name) ? '$tenant/$id' : id;
         if (!box.containsKey(key))
           await box.put(key, decode(Map<String, dynamic>.from(row['body'])));
       }
@@ -74,6 +75,7 @@ class PosTransfer extends TransferData {
     await collect<SupplierModel>('suppliers', SupplierModel.fromJson);
     await collect<CustomerModel>('customers', CustomerModel.fromJson);
     await collect<ExpenseModel>('expenses', ExpenseModel.fromJson);
+    await collect<PosRoleModel>('roles', PosRoleModel.fromJson);
     await collect<StaffMemberModel>('staff', StaffMemberModel.fromJson);
     final debts = LocalDbService.getBox<String>('debt_history');
     for (final row in insert ?? <RecordMap>[]) {
@@ -113,6 +115,7 @@ class PosTransfer extends TransferData {
           'customers' => CustomerModel.fromJson(doc),
           'expenses' => ExpenseModel.fromJson(doc),
           'staff' => StaffMemberModel.fromJson(doc),
+          'roles' => PosRoleModel.fromJson(doc),
           _ => throw StateError('سجل غير مدعوم'),
         };
         rows.add({

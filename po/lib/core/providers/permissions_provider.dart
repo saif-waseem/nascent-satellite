@@ -1,7 +1,7 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_models/shared_models.dart';
 import 'tenant_provider.dart';
-import '../services/firestore_rest_service.dart';
+import '../../features/settings/data/staff_repository.dart';
 
 class CurrentStaff extends Notifier<StaffMemberModel?> {
   @override
@@ -42,38 +42,19 @@ enum PosPermission {
   viewCustomers,
 }
 
-// Stream of custom roles defined for the tenant
-final rolesProvider = StreamProvider((ref) {
-  final tenantId = ref.watch(tenantIdProvider);
-  final restService = ref.watch(firestoreRestServiceProvider);
-  
-  return Stream.fromFuture(
-    restService.runQuery('roles', {
-      'where': {
-        'fieldFilter': {
-          'field': {'fieldPath': 'tenantId'},
-          'op': 'EQUAL',
-          'value': {'stringValue': tenantId}
-        }
-      }
-    }).then((results) => results.map((d) => PosRoleModel.fromJson(d)).toList())
-  );
-});
-
 final permissionsProvider = Provider<Set<PosPermission>>((ref) {
   final staff = ref.watch(currentStaffProvider);
   
   if (staff == null) return const <PosPermission>{};
 
   // 1. Try to find the role in custom roles
-  final rolesAsync = ref.watch(rolesProvider);
-  final customRoles = rolesAsync.value ?? [];
+  final rolesAsync = ref.watch(roleListProvider(staff.tenantId));
+  final customRoles = rolesAsync.asData?.value;
+  if (customRoles == null) return const <PosPermission>{};
   
   final customRole = customRoles.where((r) => r.name.toLowerCase() == staff.roleName.toLowerCase()).firstOrNull;
   if (customRole != null) {
-    return customRole.permissions
-        .map((p) => PosPermission.values.firstWhere((e) => e.name == p, orElse: () => PosPermission.viewSales))
-        .toSet();
+    return PosPermission.values.where((p) => customRole.permissions.contains(p.name)).toSet();
   }
 
   // 2. Fallback to hardcoded defaults (admin, manager, cashier)
@@ -98,7 +79,6 @@ final permissionsProvider = Provider<Set<PosPermission>>((ref) {
         PosPermission.viewCustomers,
       };
     case 'cashier':
-    default:
       return {
         PosPermission.viewSales,
         PosPermission.manageSales,
@@ -107,6 +87,8 @@ final permissionsProvider = Provider<Set<PosPermission>>((ref) {
         PosPermission.viewShifts,
         PosPermission.viewCustomers,
       };
+    default:
+      return const <PosPermission>{};
   }
 });
 

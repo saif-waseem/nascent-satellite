@@ -36,6 +36,17 @@ test('two independent TLS clients, one remaining item, ACK retry, restart and te
   }
   const seed={tenant:'test',id:'add',writes:[{collection:'products',id:'book',base:0,body:{id:'book',tenantId:'test',stockQuantity:1}}]};
   assert.equal((await request(p.token,seed)).status,200);
+  const personnel={tenant:'test',id:'staff-save',writes:[
+    {collection:'roles',id:'r',base:0,body:{id:'r',tenantId:'test',name:'reports',permissions:['viewReports']}},
+    {collection:'staff',id:'s',base:0,body:{id:'s',tenantId:'test',roleName:'reports'}}
+  ]};
+  assert.equal((await request(p.token,personnel)).status,200);
+  const branch=await request(token2,null,'/v1/changes?after=0');
+  const role=branch.rows.find(r=>r.collection==='roles');
+  assert.equal(role.body.name,branch.rows.find(r=>r.collection==='staff').body.roleName);
+  assert.equal((await request(token2,{tenant:'test',id:'role-edit',writes:[
+    {collection:'roles',id:'r',base:role.revision,body:{...role.body,permissions:[]}}
+  ]})).status,200);
   const commands=[0,1].map(n=>({tenant:'test',id:'invoice'+n,sale:{id:'sale'+n,tenantId:'test',items:[{productId:'book',quantity:1}]}}));
   const tokens=[p.token,token2];
   const results=await Promise.all(commands.map((c,i)=>request(tokens[i],c)));
@@ -46,6 +57,7 @@ test('two independent TLS clients, one remaining item, ACK retry, restart and te
   const retry=await request(tokens[winner],commands[winner]);
   assert.equal(retry.rows.at(-1).body.receiptNumber,serial);
   const snapshot=await request(token2,null,'/v1/changes?after=0');
+  assert.deepEqual((await request(p.token,null,'/v1/changes?after=0')).rows.find(r=>r.collection==='roles').body.permissions,[]);
   assert.equal(snapshot.rows.find(r=>r.collection==='products').body.stockQuantity,0);
   assert.equal(snapshot.rows.filter(r=>r.collection==='sales').length,1);
   assert.equal((await request('invalid',seed)).status,403);

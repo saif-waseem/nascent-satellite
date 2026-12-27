@@ -56,6 +56,7 @@ class LocalDbService {
     await Hive.openBox<CustomerModel>('customers');
     await Hive.openBox<ExpenseModel>('expenses');
     await Hive.openBox<StaffMemberModel>('staff');
+    await Hive.openBox<PosRoleModel>('roles');
     await Hive.openBox<TenantModel>('tenants');
     await Hive.openBox<SyncQueueItem>('sync_queue');
     final history=getBox<String>('debt_history');
@@ -79,7 +80,7 @@ class LocalDbService {
     final staging = await target.parent.createTemp('cashier-migration-');
     try {
       const boxes = ['products', 'categories', 'sales', 'purchases', 'suppliers',
-        'customers', 'expenses', 'staff', 'tenants', 'sync_queue'];
+        'customers', 'expenses', 'staff', 'roles', 'tenants', 'sync_queue'];
       final files = await legacy.list().where((file) =>
           boxes.any((box) => file.uri.pathSegments.last == '$box.hive')).toList();
       for (final file in files) {

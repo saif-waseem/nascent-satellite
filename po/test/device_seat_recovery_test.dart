@@ -56,6 +56,16 @@ void main() {
         await r.response.close();
       });
     });
+    test('staff setup separates the owner token from the device and never retries a grant',()async{
+      replies.addAll([(200,{'code':'fixture'}),(503,{})]);
+      await DeviceSeat.staff('shop',{'op':'issue'},ownerToken:'owner');
+      expect(requests.single.containsKey('device'),isFalse);
+      await expectLater(DeviceSeat.staff('shop',{'op':'bootstrap','tier':'A','code':'fixture'}),throwsA(isA<TemporaryLicenseFailure>()));
+      expect(requests.length,2);
+      expect(requests.last['device'],isNotEmpty);
+      expect(requests.last['module'],'pos');
+      expect(requests.last.containsKey('pin'),isFalse);
+    });
     test(
       'malformed refresh cannot replace a working offline license',
       () async {

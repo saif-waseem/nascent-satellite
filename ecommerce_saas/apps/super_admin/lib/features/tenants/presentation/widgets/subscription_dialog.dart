@@ -1,3 +1,4 @@
+import 'manager_approval_button.dart';
 import 'package:super_admin/core/services/super_admin_firestore_service.dart';
 import 'dart:async';
 import 'package:gd_lan/device_seat.dart';
@@ -691,6 +692,7 @@ class SubscriptionDialog extends HookConsumerWidget {
                                 ),
                                 onPressed: () => submit(true),
                               ),
+                            if (pos && !busy.value) ManagerApprovalButton(tenant.id),
                             if (!store)
                               TextButton(
                                 onPressed: () => download(m),

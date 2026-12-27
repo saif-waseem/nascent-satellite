@@ -85,7 +85,7 @@ class DeviceSeat {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
       final request = await client.postUrl(
-        Uri.parse('$_service/functions/v1/device-license'),
+        Uri.parse(data['action']=='staff'?'$_service/functions/v1/pos-staff':'$_service/functions/v1/device-license'),
       );
       request.followRedirects = false;
       request.headers.contentType = ContentType.json;
@@ -124,6 +124,26 @@ class DeviceSeat {
     } finally {
       client.close(force: true);
     }
+  }
+
+  // Do not replay an approval code if the connection is lost.
+  static Future<Map<String,dynamic>> staff(
+    String tenant, Map<String,dynamic> payload, {String? ownerToken}
+  ) async {
+    if(tenant.trim().isEmpty || (payload['op']=='issue') != (ownerToken != null)){
+      throw StateError('تأكد من المتجر واعتماد المالك');
+    }
+    return _send({
+      ...payload, 'tenant':tenant,'module':'pos','action':'staff',
+      if(ownerToken==null)'device':await _deviceKey('pos'),
+    }, ownerToken);
+  }
+
+  static Future<List<Map<String,dynamic>>> staffRows(String tenant,String table) async {
+    final result=await staff(tenant,{'op':'list','table':table});
+    final rows=(result['rows'] as List).cast<Map<String,dynamic>>();
+    if(rows.any((r)=>r['tenantId']!=tenant))throw StateError('سجل من متجر آخر');
+    return rows;
   }
 
   static Future<Map<String, dynamic>> transfer(

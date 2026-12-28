@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {initializeTestEnvironment,assertFails,assertSucceeds} from '@firebase/rules-unit-testing';
-import {doc,collection,query,getDocs,getDoc,setDoc,updateDoc,deleteDoc,where,writeBatch,Timestamp,deleteField} from 'firebase/firestore';
+import {onSnapshot,collectionGroup,doc,collection,query,getDocs,getDoc,setDoc,updateDoc,deleteDoc,where,writeBatch,Timestamp,deleteField} from 'firebase/firestore';
 
 const A='متجر أ', B='متجر ب';
 const a=A+'_10000001', b=B+'_10000001', a2=A+'_10000002';
@@ -203,6 +203,59 @@ test('two independent shops on Firestore',async t=>{
    await assertFails(batch.commit());
    assert.equal((await read(admin,'sales/a')).data().name,'a');
    assert.equal((await read(foreign,'sales/b')).data().name,'b');
+ });
+ await t.test('two open listeners never receive each other’s changes, revocation stops the feed',async t=>{
+   const feeds=new Map();
+   function listen(uid,shop){
+     const session=client(uid);
+     const records=[];
+     feeds.set(shop,records);
+     const unsub=onSnapshot(query(collection(session,'sales'),where('tenantId','==',shop)),
+       {includeMetadataChanges:true},snapshot=>{
+         if(!snapshot.metadata.fromCache){
+           records.push(snapshot.docs.map(row=>row.data()));
+         }
+       },error=>records.push(error.code));
+     t.after(unsub);
+   }
+   async function until(predicate){
+     for(let i=0;i<200;i++){
+       if(predicate())return;
+       await new Promise(resolve=>setTimeout(resolve,50));
+     }
+     assert.fail('timed out waiting for an authorized snapshot or permission denial');
+   }
+   const saw=(shop,name)=>feeds.get(shop).some(frame=>Array.isArray(frame)&&frame.some(row=>row.name===name));
+   await seed({'gd_access/watchA':grant(A),'gd_access/watchB':grant(B)});
+   listen('watchA',A);
+   listen('watchB',B);
+   await until(()=>saw(A,'a')&&saw(B,'b'));
+   await edit(foreign,'sales/b',{name:'other-1'});
+   await edit(admin,'sales/a',{name:'mine-1'});
+   await until(()=>saw(A,'mine-1')&&saw(B,'other-1'));
+   await deleteDoc(doc(owner,'gd_access/watchA'));
+   await edit(admin,'sales/a',{name:'after-revocation'});
+   await edit(foreign,'sales/b',{name:'other-2'});
+   await until(()=>feeds.get(A).includes('permission-denied')&&saw(B,'other-2'));
+   assert.equal(saw(A,'after-revocation'),false);
+   for(const [shop,records] of feeds){
+     for(const frame of records){
+       if(frame==='permission-denied'){assert.equal(shop,A);continue;}
+       assert.ok(frame.every(row=>row.tenantId===shop));
+     }
+   }
+ });
+ await t.test('collection groups, untrusted public lookups and nested writes cannot span shops',async()=>{
+   for(const key of ['transactions','car_contracts','reviews']){
+     await assertFails(getDocs(collectionGroup(admin,key)));
+   }
+   await assertFails(getDocs(query(collection(stranger,'tenants'),where('activationCode','==','demo'))));
+   await assertFails(put(admin,'tenants/'+B+'/warehouses/new',mine));
+   await assertFails(put(admin,'tenants/'+A+'/warehouses/new',theirs));
+   await assertFails(edit(admin,'users/'+b+'/daily_stats/today',{total:999}));
+   await assertFails(put(admin,'orders/b',{...mine,userId:a}));
+   await assertFails(edit(admin,'gd_access/mb',{tenantId:A}));
+   await assertFails(put(foreign,'users/'+a+'/transactions/fake',theirs));
  });
  await t.test('revoking access and disabling the shop take effect on the next server read',async()=>{
    await seed({'gd_access/ma':{...grant(A),enabled:false}});

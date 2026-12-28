@@ -106,7 +106,7 @@ export async function handleStaff(
       const r = await svc.request(svc.db + ":commit", "POST", { writes });
       if (!r.ok) throw Error("Write failed");
     }
-    if (d.op === "issue") {
+    if (d.op === "issue" || d.op === "preflight") {
       const token = req.headers.get("x-firebase-token");
       if (!token || !await svc.owner(token)) return deny();
       const plan = await svc.rpc("gd_transfer", {
@@ -118,6 +118,10 @@ export async function handleStaff(
         plan?.active !== true || plan.pending !== false ||
         (plan.expiry && !(Date.parse(plan.expiry) > Date.now()))
       ) return deny();
+      if (d.op === "preflight") {
+        await read(ticket);
+        return json(200, { available: true });
+      }
       const code = crypto.randomUUID().replaceAll("-", "").slice(0, 20)
         .toUpperCase();
       const expires = Date.now() + 900000;

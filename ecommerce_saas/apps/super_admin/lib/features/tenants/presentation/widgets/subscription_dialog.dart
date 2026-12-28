@@ -97,12 +97,14 @@ class SubscriptionDialog extends HookConsumerWidget {
     }
 
     final published = useState<Map<String, dynamic>?>(null);
+    final checkingPlan = useState(false);
     Future<Map<String,dynamic>> statusFor(String module)=>ref.read(superAdminFirestoreServiceProvider).gateway!.status(tenant.id,module);
     useEffect(() {
       var disposed = false;
       Future.microtask(() async {
         if (disposed) return;
         published.value = null;
+        checkingPlan.value = !store;
         if (store) return;
         try {
           final remote = await statusFor(m);
@@ -116,6 +118,8 @@ class SubscriptionDialog extends HookConsumerWidget {
           }
         } catch (_) {
           /* A new subscription may not yet have a plan. */
+        } finally {
+          if (!disposed && context.mounted) checkingPlan.value=false;
         }
       });
       return () {
@@ -176,75 +180,79 @@ class SubscriptionDialog extends HookConsumerWidget {
       }
     }
 
-    Future<bool> approveTransfer(
-      String module,
-      String current,
-      String target,
-      int limit,
-    ) async {
-      if (current == target && published.value?['tier'] == null) {
-        try {
-          final remote = await statusFor(module);
-          if (!context.mounted) return false;
-          published.value = remote;
-          if (remote['tier'] != null && remote['tier'] != target) {
-            tier.value = remote['tier'];
-            info(
-              'الباقة المنشورة مختلفة. راجع الباقة الفعلية وأكّد اختيارك.',
-              true,
-            );
-            return false;
-          }
-        } catch (e) {
-          if (e.toString().contains('unpublished')) return true;
-          info('تعذّر قراءة الباقة الحالية. لم يُحفظ التعديل. $e', true);
-          return false;
-        }
-      }
-      if ((published.value?['tier'] ?? current) == target &&
-          published.value?['pending'] != true)
-        return true;
+    Future<void> reviewTransfer({bool cancel = false}) async {
+      if (busy.value || store) return;
+      final shown = published.value;
+      if (shown == null) return;
+      busy.value = true;
+      info('');
       try {
-        final token = await FirebaseAuth.instance.currentUser?.getIdToken();
-        if (token == null) throw StateError('يلزم اعتماد السوبر أدمن');
-        final result = await DeviceSeat.transfer(tenant.id, module, {
-          'op': 'begin',
-          'target': target,
-          'capacity': limit,
-        }, ownerToken: token);
-        if (result['completed'] == true) return true;
-        if (!context.mounted) return false;
-        await ref
-            .read(superAdminFirestoreServiceProvider)
-            .trackTransfer(tenant, module, target);
-        if (!context.mounted) return false;
-        final cancel = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('طلب نقل بيانات الاشتراك'),
-            content: Text(
-              'أكمل النقل من أجهزة المحل وستُحدّث الباقة تلقائياً في سوبر أدمن. أعد مراجعة أي تعديل للمدة بعد النقل. الأجهزة المتبقية: ${result['remaining']}',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('إلغاء طلب النقل'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('متابعة على أجهزة المحل'),
-              ),
-            ],
-          ),
-        );
-        if (cancel == true)
-          await DeviceSeat.transfer(tenant.id, module, {
-            'op': 'cancel',
-            'id': result['id'],
-          }, ownerToken: token);
+        final service = ref.read(superAdminFirestoreServiceProvider);
+        if (cancel) {
+          final yes = await showDialog<bool>(
+            context:context, builder:(ctx)=>AlertDialog(
+              scrollable:true,
+              title:const Text('إلغاء طلب النقل فقط؟'),
+              content:Text('تأكد من توقف النقل على جميع الأجهزة وعدم بدء نسخ البيانات. سيبقى اشتراك ${tenant.name} على باقته الحالية. الإلغاء لا يعكس أي نسخ سبق تنفيذه.'),
+              actions:[
+                TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('رجوع')),
+                FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('تأكيد إلغاء الطلب')),
+              ],
+            ));
+          if (yes != true || !context.mounted) return;
+        }
+        final state = cancel
+            ? await service.gateway!.cancelTransfer(tenant.id,m,shown)
+            : await statusFor(m);
+        if (!context.mounted) return;
+        published.value = state;
+        if (state['pending'] == true) {
+          info('ما زال النقل بانتظار أجهزة المحل. راجع شاشة النقل في التطبيق على كل جهاز.');
+          return;
+        }
+        await service.reconcileTransfer(tenant.id,m);
+        final current = await service.readTenantForLicensing(tenant.id);
+        if (!context.mounted) return;
+        live.value = current;
+        tier.value = state['tier'];
+        devices.text = state['capacity'].toString();
+        action.value = 'plan';
+        excel.value = current.posExcelEnabled;
+        branches.value = current.posMultiBranchEnabled;
+        grace.text = current.posGraceDays.toString();
+        info(state['tier'] == shown['target']
+            ? 'اكتمل النقل. راجع تفاصيل الباقة الحالية.'
+            : 'انتهى طلب النقل دون تغيير الباقة. يمكنك تعديل الاشتراك الآن.');
       } catch (e) {
-        info('تحقق من نشر الاشتراك الحالي أولاً. $e', true);
+        info(e is StateError ? e.message : 'تعذّر تأكيد حالة الطلب. حدّث الحالة قبل المحاولة مجدداً.',true);
+      } finally {
+        if(context.mounted) busy.value=false;
       }
+    }
+
+    Future<bool> approveTransfer(
+      String module, String current, String target, int limit,
+    ) async {
+      final state = published.value;
+      if (state?['pending'] == true) {
+        info('لديك طلب نقل مفتوح. أكمله من أجهزة المحل أو راجع إلغاء الطلب.');
+        return false;
+      }
+      if ((state?['tier'] ?? current) == target) return true;
+      final service = ref.read(superAdminFirestoreServiceProvider);
+      final result = await service.gateway!.beginTransfer(
+        tenant.id,module,state?['tier'] ?? current,target,limit,
+      );
+      if (result['completed'] == true) return true;
+      if(result['pending'] != true || result['id'] == null || result['target'] != target) {
+        throw StateError('تعذر تأكيد طلب النقل. حدّث الحالة');
+      }
+      if(context.mounted) {
+        published.value = {...?state,...result,'tier':state?['tier'] ?? current,
+            'requestedCapacity':limit};
+        info('سُجّل طلب النقل. تبقى الباقة الحالية فعّالة حتى التحقق من البيانات.');
+      }
+      await service.trackTransfer(tenant,module,target);
       return false;
     }
 
@@ -294,7 +302,21 @@ class SubscriptionDialog extends HookConsumerWidget {
               ],
             ),
           );
-          if (yes != true || !context.mounted) return;
+          if (yes != true || !context.mounted) {
+            info('');
+            return;
+          }
+          try {
+            final check = await statusFor(m);
+            if(!context.mounted) return;
+            published.value=check;
+            if(check['pending']==true) {
+              info('يوجد طلب نقل مفتوح. لم تُنشر بيانات قديمة.');
+              return;
+            }
+          } catch(e) {
+            if(!e.toString().contains('unpublished')) rethrow;
+          }
         }
         if (!onlyPublish) {
           final n = int.tryParse(days.text.trim()) ?? 0;
@@ -309,6 +331,10 @@ class SubscriptionDialog extends HookConsumerWidget {
               final state = await statusFor(m);
               if (!context.mounted) return;
               published.value = state;
+              if(state['pending']==true){
+                info('يوجد طلب نقل قيد الانتظار. راجع تفاصيله أولاً.');
+                return;
+              }
               if (LicenseGateway.expiry(state) != expiry?.toUtc())
                 throw StateError(
                   'التاريخان مختلفان. اعتمد تاريخ Supabase أو انشر تاريخ Firebase قبل تعديل المدة.',
@@ -371,7 +397,6 @@ class SubscriptionDialog extends HookConsumerWidget {
           if (!store &&
               enabled &&
               !await approveTransfer(m, oldTier, tier.value, limit)) {
-            if (!failed.value) info('لم تتغير الباقة بعد');
             return;
           }
           final prefix = cars
@@ -416,7 +441,7 @@ class SubscriptionDialog extends HookConsumerWidget {
               if (context.mounted) published.value = resultState;
               result.add('$title ✓');
             } catch (e) {
-              result.add('$title ✗ $e');
+              result.add('$title ✗ ${e is StateError ? e.message : e}');
             }
           }
           info(
@@ -445,7 +470,7 @@ class SubscriptionDialog extends HookConsumerWidget {
         info(
           saved
               ? 'تم الحفظ. تعذّر تأكيد النشر، أعد النشر فقط دون تجديد.\n$e'
-              : e.toString(),
+              : e is StateError ? e.message : e.toString(),
           true,
         );
       } finally {
@@ -472,7 +497,7 @@ class SubscriptionDialog extends HookConsumerWidget {
             remoteDate?.toUtc() != expiry?.toUtc() ||
             remote['active'] != (enabled && tenant.isActive));
     final colors = Theme.of(context).colorScheme;
-    final locked = busy.value || downloading.value;
+    final locked = busy.value || downloading.value || checkingPlan.value;
     return Directionality(
       textDirection: TextDirection.rtl,
       child: PopScope(
@@ -586,6 +611,37 @@ class SubscriptionDialog extends HookConsumerWidget {
                                 ],
                               ),
                             ),
+                            if (!store && remote != null && remote['pending'] == true) ...[
+                              const SizedBox(height:12),
+                              Text('نقل قيد الانتظار من ${remote['tier'].toString().replaceAll('_MONTHLY','')} إلى ${remote['target'].toString().replaceAll('_MONTHLY','')}',
+                                style:Theme.of(context).textTheme.titleMedium),
+                              if(remote['requestedCapacity'] != null)
+                                Text("حد الأجهزة المطلوب ${remote['requestedCapacity']==-1?'بلا حد':remote['requestedCapacity']}"),
+                              if(remote['remaining'] != null)
+                                Text("أجهزة تنتظر الفحص: ${remote['remaining']}"),
+                              if(remote['devices'] is List)
+                                for(final d in (remote['devices'] as List).whereType<Map>())
+                                  ListTile(
+                                    contentPadding:EdgeInsets.zero,
+                                    leading:Icon(d['ready']==true ? Icons.check_circle : Icons.schedule),
+                                    title:Text("رمز الجهاز ${d['label']}"),
+                                    subtitle:Text(d['ready']==true?'تم الفحص':'بانتظار الفحص'),
+                                  ),
+                              const SizedBox(height:8),
+                              Text('افتح ${pos ? "الكاشير" : "عقود السيارات"} على كل جهاز مفعّل وأكّد جاهزيته. راجع العدد المتبقي في شاشة النقل، ثم أكمل المعاينة والنقل من الجهاز الرئيسي.'),
+                              const SizedBox(height:8),
+                              if(remote['claimed']==true) const Text('بدأت المعاينة. أكمل النقل على الجهاز المحدد.') else const Text('لن يتغيّر الاشتراك قبل إتمام النقل. إذا أردت تغيير الوجهة أو عدد الأجهزة، ألغِ طلب النقل أولاً بعد التأكد من توقف النسخ.'),
+                              const SizedBox(height:12),
+                              FilledButton.icon(
+                                onPressed:()=>reviewTransfer(),
+                                icon:const Icon(Icons.refresh),
+                                label:const Text('تحديث حالة النقل'),
+                              ),
+                              OutlinedButton(
+                                onPressed:remote['claimed']==true ? null : ()=>reviewTransfer(cancel:true),
+                                child:const Text('إلغاء طلب النقل'),
+                              ),
+                            ] else ...[
                             const SizedBox(height: 12),
                             Wrap(
                               spacing: 6,
@@ -692,6 +748,7 @@ class SubscriptionDialog extends HookConsumerWidget {
                                 onPressed: () => submit(true),
                               ),
                             if (pos && !busy.value) ManagerApprovalButton(tenant.id),
+                            ],
                             if (!store)
                               TextButton(
                                 onPressed: () => download(m),

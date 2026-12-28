@@ -31,6 +31,13 @@ test('staff rules and trusted service on the local Firestore emulator',async t=>
  const env=await initializeTestEnvironment({projectId,firestore:{host,port,rules:readFileSync('./firestore.rules','utf8')}});
  t.after(()=>env.cleanup());
  await env.clearFirestore();
+ await t.test('owner-only preflight reads without creating a setup ticket',async()=>{
+   assert.equal((await post({op:'preflight'})).status,403);
+   assert.deepEqual(await post({op:'preflight'},true),{status:200,available:true});
+   await env.withSecurityRulesDisabled(async c=>{
+     assert.equal((await getDocs(collection(c.firestore(),'pos_manager_setup'))).size,0);
+   });
+ });
  await t.test('direct access denied even to a signed-in Firebase client',async()=>{
   for(const ctx of [env.unauthenticatedContext(),env.authenticatedContext('test-device')]){
     const store=ctx.firestore();

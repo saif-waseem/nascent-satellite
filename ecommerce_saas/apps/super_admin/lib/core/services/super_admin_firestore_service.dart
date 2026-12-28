@@ -23,6 +23,56 @@ class LicenseGateway {
         'op': 'status',
       }, ownerToken: await token());
 
+  Future<PlanStatus> manage(String shop, String module, PlanStatus input) async =>
+      DeviceSeat.transfer(shop, module, input, ownerToken: await token());
+
+  Future<void> checkPersonnel(String shop) async {
+    try {
+      final result = await DeviceSeat.staff(shop, {'op': 'preflight'}, ownerToken: await token());
+      if (result['available'] == true) return;
+    } catch (_) {
+      // A failed check must never submit a transfer.
+    }
+    throw StateError('تعذّر التحقق من خدمة الموظفين والدوام. تأكد من اتصال سوبر أدمن وصلاحيته ثم أعد المحاولة. لم يُفتح طلب نقل.');
+  }
+
+  Future<PlanStatus> beginTransfer(String shop, String module, String current,
+      String target, int limit) async {
+    if (module == 'pos' && current != target && (current == 'D' || target == 'D')) {
+      await checkPersonnel(shop);
+    }
+    return manage(shop, module, {'op': 'begin', 'target': target, 'capacity': limit});
+  }
+
+  // Cancel only the exact request shown in the confirmation. Do not replace a
+  // newer request or re-issue begin when its response may have been lost.
+  Future<PlanStatus> cancelTransfer(String shop, String module, PlanStatus shown) async {
+    final id = shown['id'];
+    if (shown['pending'] != true || id is! String || id.isEmpty) {
+      throw StateError('لا يوجد طلب نقل محدّد');
+    }
+    final latest = await status(shop, module);
+    if (latest['pending'] == false) return latest;
+    if (latest['pending'] != true || latest['id'] != id ||
+        latest['target'] != shown['target'] || latest['tier'] != shown['tier']) {
+      throw StateError('تغيّر طلب النقل. حدّث الحالة قبل الإلغاء');
+    }
+    if (latest['claimed'] == true || latest['selected'] == true) {
+      throw StateError('بدأت المعاينة على جهاز محدد. راجع النقل على ذلك الجهاز أولاً');
+    }
+    try {
+      await manage(shop, module, {'op':'cancel','id':id});
+    } catch (_) {
+      // The server may have committed before the response was lost.
+      final check = await status(shop, module);
+      if (check['pending'] != false) rethrow;
+      return check;
+    }
+    final result = await status(shop, module);
+    if(result['pending'] != false) throw StateError('لم يتأكد إلغاء الطلب. حدّث الحالة');
+    return result;
+  }
+
   static PlanStatus plan(TenantModel shop, String key) {
     final car = key == 'cars';
     return {
@@ -140,6 +190,13 @@ class SuperAdminFirestoreService {
 
   Future<void> trackTransfer(TenantModel shop, String m, String target) =>
       _queue(shop, m, target: target);
+  Future<void> reconcileTransfer(String id, String module) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString(_key(id, module))?.contains(':') == true) {
+      await _flush(id, module);
+    }
+  }
+
   Future<void> _flush(String id, String m) async {
     final k = _key(id, m);
     if (!_sending.add(k)) {

@@ -149,7 +149,7 @@ class DeviceSeat {
   static Future<Map<String,dynamic>> staff(
     String tenant, Map<String,dynamic> payload, {String? ownerToken}
   ) async {
-    if(tenant.trim().isEmpty || (payload['op']=='issue') != (ownerToken != null)){
+    if(tenant.trim().isEmpty || const ['issue','preflight'].contains(payload['op']) != (ownerToken != null)){
       throw StateError('تأكد من المتجر واعتماد المالك');
     }
     return _send({

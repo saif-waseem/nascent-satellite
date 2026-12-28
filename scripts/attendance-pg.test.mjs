@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {PGlite} from '@electric-sql/pglite';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
@@ -73,4 +74,27 @@ test('only selected device may import to D, no live writes while moving',async t
   assert.equal((await run({op:'checkIn',row})).error,'denied');
   assert.equal((await run({op:'import',row})).saved,true);
   assert.deepEqual((await run({op:'list'})).rows,[row]);
+});
+test('owner sees pending seats only for this shop and cannot cancel a claimed transfer',async t=>{
+  const {db}=await fixture();t.after(()=>db.close());
+  const cmd=async (payload,seat=null)=>(await db.query("select public.gd_transfer('local','pos',$1,$2::jsonb) as result",[seat,JSON.stringify(payload)])).rows[0].result;
+  const status=()=>cmd({op:'status'});
+  assert.equal((await status()).devices,undefined);
+  const {id}=await cmd({op:'begin',target:'D',capacity:2});
+  const waiting=await status();
+  assert.equal(waiting.remaining,1);
+  assert.equal(waiting.devices.length,1);
+  const [seat]=waiting.devices;
+  assert.deepEqual(Object.keys(seat).sort(),['label','ready','registeredAt']);
+  assert.equal(seat.label,createHash('sha256').update('gd-label-v1|local|pos|one').digest('hex').slice(0,8).toUpperCase());
+  assert.equal(seat.ready,false);
+  assert.equal((await cmd({op:'status'},'one')).devices,undefined);
+  assert.equal((await cmd({op:'cancel',id:'wrong'})).error,'stale');
+  await cmd({op:'ready',id},'one');
+  assert.equal((await status()).devices[0].ready,true);
+  assert.equal((await status()).remaining,0);
+  await cmd({op:'select',id},'one');
+  assert.equal((await status()).claimed,true);
+  assert.equal((await cmd({op:'cancel',id})).error,'claimed');
+  assert.equal((await status()).pending,true);
 });

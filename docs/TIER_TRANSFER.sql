@@ -37,6 +37,7 @@ DECLARE
  op text:=p_input->>'op';
  part integer:=(p_input->>'seq')::integer;
  remaining integer;
+ devices jsonb;
 BEGIN
  SELECT * INTO plan FROM license_private.plans WHERE tenant=p_tenant AND module=p_module FOR UPDATE;
  IF NOT FOUND THEN RETURN jsonb_build_object('error','unpublished'); END IF;
@@ -63,13 +64,26 @@ BEGIN
    END IF;
  END IF;
  IF op='status' AND p_device_hash IS NULL THEN
+   IF job.id IS NOT NULL THEN
+     SELECT count(*) FILTER (WHERE r.device_hash IS NULL),
+       coalesce(jsonb_agg(jsonb_build_object(
+         'label',upper(left(encode(sha256(convert_to('gd-label-v1|'||d.tenant||'|'||d.module||'|'||d.device_hash,'UTF8')),'hex'),8)),
+         'registeredAt',d.registered_at,'ready',r.device_hash IS NOT NULL)
+         ORDER BY d.registered_at,d.device_hash),'[]'::jsonb)
+       INTO remaining,devices
+       FROM license_private.devices d LEFT JOIN license_private.transfer_ready r
+         ON r.transfer_id=job.id AND r.device_hash=d.device_hash
+       WHERE d.tenant=p_tenant AND d.module=p_module AND NOT d.revoked;
+   END IF;
    RETURN jsonb_build_object('pending',job.id IS NOT NULL,'id',job.id,'target',job.target,
      'requestedCapacity',job.capacity,'tier',plan.tier,'capacity',plan.capacity,
-     'active',plan.active,'expiry',plan.expiry);
+     'active',plan.active,'expiry',plan.expiry) || CASE WHEN job.id IS NULL THEN '{}'::jsonb
+     ELSE jsonb_build_object('remaining',remaining,'claimed',job.selected IS NOT NULL,'devices',devices) END;
  END IF;
  IF job.id IS NULL THEN RETURN jsonb_build_object('pending',false); END IF;
  IF op NOT IN ('begin','status') AND job.id::text IS DISTINCT FROM p_input->>'id' THEN RETURN jsonb_build_object('error','stale'); END IF;
  IF op='cancel' AND p_device_hash IS NULL THEN
+   IF job.selected IS NOT NULL THEN RETURN jsonb_build_object('error','claimed'); END IF;
    DELETE FROM license_private.transfers WHERE id=job.id;
    RETURN jsonb_build_object('pending',false);
  END IF;

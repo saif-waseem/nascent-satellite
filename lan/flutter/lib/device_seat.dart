@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class TemporaryLicenseFailure implements Exception {
@@ -47,6 +48,16 @@ class DeviceSeat {
       if (identical(_keys[module], pending)) _keys.remove(module);
       rethrow;
     }
+  }
+
+  static String displayLabel(String tenant, String module, String deviceHash) =>
+      sha256.convert(utf8.encode('gd-label-v1|$tenant|$module|$deviceHash'))
+          .toString().substring(0, 8).toUpperCase();
+
+  static Future<String?> transferLabel(String tenant, String module) async {
+    final key = await _vault.read(key: 'seat_key_$module');
+    if (key == null || key.isEmpty) return null;
+    return displayLabel(tenant, module, sha256.convert(utf8.encode(key)).toString());
   }
 
   static Future<String> _device(String module) async {

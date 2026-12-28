@@ -22,7 +22,7 @@ class LanSession {
   final HttpClient _http;
   static const vault = FlutterSecureStorage();
   static final _sessions=<String,Future<LanSession>>{};
-  bool _syncing=false;
+  Future<void>? _refreshing;
   LanSession._(this.tenant,this.module,this.profile,this._box,this._http);
 
   static String _key(String tenant,String module)=>'lan_${module}_${base64Url.encode(utf8.encode(tenant)).replaceAll('=','')}';
@@ -134,10 +134,8 @@ class LanSession {
     final saved=_box.get('backup');
     return saved==null?null:jsonDecode(saved) as RecordMap;
   }
-  Future<void> refresh() async {
-    if(_syncing)return;
-    _syncing=true;
-    try{
+  Future<void> refresh() => _refreshing ??= _pull().whenComplete(() { _refreshing=null; });
+  Future<void> _pull() async {
       while(true){
         final cursor=int.parse(_box.get('cursor')??'0');
         final result=await _request(_http,profile,'GET','/v1/changes?after=$cursor',null);
@@ -164,7 +162,7 @@ class LanSession {
         if(result['cursor']!=null)await _box.put('cursor',result['cursor'].toString());
         if(result['more']!=true)break;
       }
-    }finally{_syncing=false;}
+
   }
   RecordMap write(String collection,String id,RecordMap? body) {
     final row=_box.get(_rowKey(collection,id));

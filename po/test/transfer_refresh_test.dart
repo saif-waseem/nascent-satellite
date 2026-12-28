@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:gd_lan/device_seat.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gd_lan/transfer.dart';
 
@@ -13,6 +15,79 @@ class NoLedgerWrites implements TransferData {
 }
 
 void main() {
+  testWidgets(
+    'waiver refresh still checks this device, and cancelled jobs never write',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({'seat_key_pos': 'demo'});
+      var closed = false;
+      final job = <String, dynamic>{
+        'id': 'test',
+        'source': 'B',
+        'target': 'D',
+        'pending': true,
+        'remaining': 3,
+        'ready': false,
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TransferPage(
+            tenant: 'shop',
+            module: 'pos',
+            job: job,
+            data: NoLedgerWrites(),
+            readStatus: () async => closed
+                ? {'pending': false}
+                : {...job, 'waived': true, 'remaining': 0, 'ready': true},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('رمز هذا الجهاز: '), findsOneWidget);
+      expect(find.text('ربط هذا الجهاز بالرئيسية'), findsOneWidget);
+      await tester.tap(find.text('تحديث الحالة'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('دون انتظار بقية الأجهزة'), findsOneWidget);
+      expect(
+        find.textContaining('أكمل النقل من الحاسبة الرئيسية'),
+        findsOneWidget,
+      );
+      expect(find.text('اختيار هذا الجهاز ومعاينة البيانات'), findsNothing);
+      closed = true;
+      await tester.tap(find.text('تحديث الحالة'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('انتهى طلب النقل'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'check button revalidates the transfer before touching the ledger',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TransferPage(
+            tenant: 'shop',
+            module: 'cars',
+            job: {
+              'id': '1',
+              'source': 'B',
+              'target': 'D',
+              'pending': true,
+              'remaining': 2,
+            },
+            data: NoLedgerWrites(),
+            readStatus: () async => {'pending': false},
+          ),
+        ),
+      );
+      await tester.tap(find.text('فحص المعلّقات وتأكيد جاهزية هذا الجهاز'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('انتهى طلب النقل'), findsOneWidget);
+      expect(find.textContaining('unexpected'), findsNothing);
+    },
+  );
+  test('label uses the same domain as owner SQL', () {
+    expect(DeviceSeat.displayLabel('local', 'pos', 'one'), 'DA93D560');
+  });
   testWidgets(
     'a completed transfer only retries the license after a lost reply',
     (tester) async {

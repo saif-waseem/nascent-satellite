@@ -1,5 +1,6 @@
 import 'package:gd_health/gd_health.dart';
 import 'master_setup.dart';
+import 'pair_code.dart';
 import 'dart:io';
 import 'dart:convert';
 import 'dart:async';
@@ -72,6 +73,8 @@ class TransferPage extends StatefulWidget {
 
 class _TransferPageState extends State<TransferPage> {
   late RecordMap job = widget.job;
+  late Future<String?> label = DeviceSeat.transferLabel(widget.tenant,widget.module);
+  bool pairing=false;
   String get source => job['source'];
   String get target => job['target'];
   String message = '';
@@ -129,7 +132,16 @@ class _TransferPageState extends State<TransferPage> {
   @override
   void didUpdateWidget(covariant TransferPage old) {
     super.didUpdateWidget(old);
-    if (old.job != widget.job && !busy) job = widget.job;
+    if (old.job != widget.job && !busy) {
+      if (widget.job['id'] != job['id'] || widget.job['selected'] != true ||
+          widget.job['remaining'] != 0) prepared=null;
+      job=widget.job;
+    }
+    if(old.tenant!=widget.tenant || old.module!=widget.module) {
+      label=DeviceSeat.transferLabel(widget.tenant,widget.module);
+      prepared=null;
+      pairing=false;
+    }
   }
 
   Future<void> run(Future<void> Function() operation) async {
@@ -142,7 +154,10 @@ class _TransferPageState extends State<TransferPage> {
       await operation();
     } catch (e) {
       Health.record('sync');
-      message = e.toString();
+      message = e is StateError ? e.message
+        : e is FormatException ? e.message
+        : e is SocketException || e is TimeoutException ? 'تعذّر الاتصال بالخادم. تحقق من الإنترنت وأعد تحديث الحالة.'
+        : e.toString();
     } finally {
       if (mounted)
         setState(() {
@@ -193,7 +208,24 @@ class _TransferPageState extends State<TransferPage> {
     }
   }
 
+  Future<void> checkNetwork() async {
+    try {
+      await LanSession.preparePrimary(widget.tenant, widget.module);
+      final session=await LanSession.open(widget.tenant,widget.module);
+      await session.refresh();
+      if(session.drafts.isNotEmpty) {
+        throw StateError('على هذا الجهاز ${session.drafts.length} مسودة. أوقف طلب النقل من سوبر أدمن وراجع المسودات على الشبكة قبل بدء طلب جديد.');
+      }
+    } on IOException {
+      throw StateError('تعذر الاتصال بالرئيسية. شغّل الكاشير أو العقود على الحاسبة الرئيسية وتأكد من الاتصال بالشبكة نفسها.');
+    } on TimeoutException {
+      throw StateError('لم ترد الحاسبة الرئيسية. تحقق من تشغيلها وعنوان الشبكة.');
+    }
+  }
+
   Future<void> ready() async {
+    await updateStatus();
+    if(done || !mounted || job['ready']==true) return;
     await widget.data.checkPending();
     if (source == 'D') {
       final local = await read('A');
@@ -209,13 +241,14 @@ class _TransferPageState extends State<TransferPage> {
         }
       }
     }
-    if (networkTier(source)) {
-      final session = await LanSession.open(widget.tenant, widget.module);
-      await session.refresh();
-      if (session.drafts.isNotEmpty)
-        throw StateError('راجع المسودات وأكملها قبل النقل');
+    if (networkTier(source)) await checkNetwork();
+    final result=await call('ready');
+    if(result['pending']==false) {
+      await closeJob('انتهى الطلب. حدّث الترخيص.');
+      return;
     }
-    job = await call('ready');
+    if(result['id']!=job['id'] || result['ready']!=true) throw StateError('تعذّر تأكيد الفحص. حدّث الحالة.');
+    job=result;
   }
 
   Future<void> setup() async {
@@ -225,11 +258,13 @@ class _TransferPageState extends State<TransferPage> {
   Future<void> preview() async {
     if (networkTier(source) || networkTier(target)) {
       if (Platform.isWindows && !masterConfigured(widget.tenant)) {
+        if(networkTier(source)) throw StateError('استخدم الرئيسية الأصلية أو استعد نسختها قبل النقل.');
         await setup();
         return;
       }
       await master();
     }
+    if(networkTier(source)) await checkNetwork();
     final data = await read(source);
     if (data.isEmpty) {
       if (!mounted) return;
@@ -273,6 +308,7 @@ class _TransferPageState extends State<TransferPage> {
         current['selected'] != true ||
         current['remaining'] != 0)
       throw StateError('تغيرت حالة الأجهزة، حدّث الطلب أولاً');
+    if(networkTier(source)) await checkNetwork();
     final signature = fingerprint(rows);
     if (fingerprint(await read(source)) != signature)
       throw StateError('تغيّرت بيانات المصدر. أعد المعاينة');
@@ -369,9 +405,29 @@ class _TransferPageState extends State<TransferPage> {
           ),
           if (source == 'D')
             const Text('تُحفظ نسخة الاسترجاع السحابية شهرين من نجاح النقل.'),
+          if(!done) FutureBuilder<String?>(
+            future:label,
+            builder:(_,snapshot)=>snapshot.hasData
+              ? Text('رمز هذا الجهاز: ${snapshot.data}')
+              : const SizedBox.shrink(),
+          ),
           if (!busy && !done) ...[
+            if(job['waived']==true)
+              const Text('سمح سوبر أدمن بالمتابعة دون انتظار بقية الأجهزة. استخدم الجهاز الذي يحمل البيانات.')
+            else if(job['ready']!=true && job['remaining']!=null)
+              Text('أجهزة تنتظر الفحص: ${job['remaining']}'),
+            if(networkTier(source) && job['ready']!=true) ...[
+              TextButton(onPressed:()=>setState(()=>pairing=!pairing),
+                child:Text(pairing?'إغلاق الربط':'ربط هذا الجهاز بالرئيسية')),
+              if(pairing) PairCode(tenant:widget.tenant,module:widget.module,connected:() async {
+                if(mounted) setState((){
+                  pairing=false;
+                  message='تم الربط. اضغط فحص المعلّقات لتأكيد الجاهزية.';
+                });
+              }),
+            ],
             if ((networkTier(source) || networkTier(target)) &&
-                Platform.isWindows)
+                Platform.isWindows && (!networkTier(source) || masterConfigured(widget.tenant)))
               TextButton(
                 onPressed: () => run(setup),
                 child: Text(
@@ -392,6 +448,9 @@ class _TransferPageState extends State<TransferPage> {
                 onPressed: () => run(ready),
                 child: const Text('فحص المعلّقات وتأكيد جاهزية هذا الجهاز'),
               )
+            else if ((networkTier(source) && !masterConfigured(widget.tenant)) ||
+                (networkTier(target) && !Platform.isWindows))
+              const Text('تم فحص هذا الجهاز. أكمل النقل من الحاسبة الرئيسية على Windows.')
             else if (job['remaining'] == 0 &&
                 (job['claimed'] != true || job['selected'] == true))
               OutlinedButton(

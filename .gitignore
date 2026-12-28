@@ -81,6 +81,7 @@ build_windows/
 **/*firebase-adminsdk*.json
 **/service-account*.json
 /po/*.lock
+/supabase/.temp/
 !/po/pubspec.lock
 !/st/pubspec.lock
 !/ua/pubspec.lock

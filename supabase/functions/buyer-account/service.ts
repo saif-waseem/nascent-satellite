@@ -36,42 +36,47 @@ async function rpc(name: string, args: unknown) {
   requireThat(response.ok, 503, "خدمة الحسابات غير متاحة");
   return await response.json();
 }
-let access = "", until = 0;
-async function google() {
-  if (Date.now() < until) return access;
-  const raw = await rpc("buyer_service_configuration", {});
-  requireThat(raw, 503, "خدمة إدارة الحسابات قيد الإعداد");
-  const sa = JSON.parse(raw!);
-  requireThat(sa.project_id === project, 503, "إعداد المشروع غير مطابق");
-  const jwt = await new SignJWT({
-    scope: "https://www.googleapis.com/auth/datastore",
-  }).setProtectedHeader({ alg: "RS256" })
-    .setIssuer(sa.client_email).setAudience(
-      "https://oauth2.googleapis.com/token",
-    ).setIssuedAt().setExpirationTime("55m")
-    .sign(await importPKCS8(sa.private_key, "RS256"));
-  const r = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion: jwt,
-    }),
-  });
-  requireThat(r.ok, 503, "تعذر اتصال خدمة الحسابات");
-  access = (await r.json()).access_token;
-  until = Date.now() + 3000000;
-  return access;
+// Each Edge function has a separate credential and token cache.
+export function firestoreClient(configuration: () => Promise<string>) {
+  let access = "", until = 0;
+  async function google() {
+    if (Date.now() < until) return access;
+    const raw = await configuration();
+    requireThat(raw, 503, "خدمة إدارة الحسابات قيد الإعداد");
+    const sa = JSON.parse(raw!);
+    requireThat(sa.project_id === project, 503, "إعداد المشروع غير مطابق");
+    const jwt = await new SignJWT({
+      scope: "https://www.googleapis.com/auth/datastore",
+    }).setProtectedHeader({ alg: "RS256" })
+      .setIssuer(sa.client_email).setAudience(
+        "https://oauth2.googleapis.com/token",
+      ).setIssuedAt().setExpirationTime("55m")
+      .sign(await importPKCS8(sa.private_key, "RS256"));
+    const r = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion: jwt,
+      }),
+    });
+    requireThat(r.ok, 503, "تعذر اتصال خدمة الحسابات");
+    access = (await r.json()).access_token;
+    until = Date.now() + 3000000;
+    return access;
+  }
+  async function request(path: string, method = "GET", body?: unknown) {
+    return await fetch("https://firestore.googleapis.com/v1/" + path, {
+      method,
+      headers: {
+        Authorization: "Bearer " + await google(),
+        "Content-Type": "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+  return request;
 }
-async function request(path: string, method = "GET", body?: unknown) {
-  return await fetch("https://firestore.googleapis.com/v1/" + path, {
-    method,
-    headers: {
-      Authorization: "Bearer " + await google(),
-      "Content-Type": "application/json",
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
+const request = firestoreClient(() => rpc("buyer_service_configuration", {}));
 async function read(name: string) {
   const r = await request(name);
   if (r.status === 404) return null;
@@ -112,7 +117,7 @@ const CORS = {
     "authorization,apikey,content-type,x-buyer-token",
   "Content-Type": "application/json",
 };
-export { db as staffDatabase, request as firestoreRequest };
+export { db as staffDatabase };
 
 export async function firebaseIdentity(token: string) {
   const key = "AIzaSyCjmGWBANCyPt3sFF6L7Cxp1N1I_w_E5Ws";

@@ -1,9 +1,14 @@
 import { handleStaff } from "./service.ts";
 import {
   firebaseIdentity,
-  firestoreRequest,
+  firestoreClient,
   staffDatabase,
 } from "../buyer-account/service.ts";
+const firestoreRequest = firestoreClient(async () => {
+  const config = Deno.env.get("GD_POS_FIREBASE_SA_B64");
+  if (!config) throw Error("Staff service is not configured");
+  return atob(config);
+});
 const root = Deno.env.get("SUPABASE_URL")!;
 const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ownerId = Deno.env.get("GD_SUPER_ADMIN_UID");

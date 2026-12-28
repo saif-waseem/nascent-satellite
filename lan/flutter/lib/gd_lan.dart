@@ -221,11 +221,35 @@ class LanSession {
       }
     }finally{await events.cancel();}
   }
-  Stream<List<RecordMap>> watch(String collection) async* {
-    yield rows(collection);
-    await for(final event in _box.watch()) {
-      if(event.key.toString().startsWith('row/$collection/')) yield rows(collection);
+  Stream<List<RecordMap>> watch(String collection) {
+    // Listen before taking the snapshot. A paused listener must not miss the
+    // first change or wait for another Hive event to cancel its subscription.
+    late final StreamController<List<RecordMap>> controller;
+    StreamSubscription? subscription;
+    var dirty=false;
+    void emit() {
+      if (controller.isPaused) {
+        dirty=true;
+        return;
+      }
+      dirty=false;
+      try {
+        controller.add(rows(collection));
+      } catch (error, stack) {
+        controller.addError(error,stack);
+      }
     }
+    controller=StreamController<List<RecordMap>>(
+      onListen: () {
+        subscription=_box.watch().listen((event) {
+          if (event.key.toString().startsWith('row/$collection/')) emit();
+        },onError:controller.addError,onDone:controller.close);
+        emit();
+      },
+      onResume: () { if(dirty) emit(); },
+      onCancel: () async { await subscription?.cancel(); },
+    );
+    return controller.stream;
   }
   String? rejection(String id)=>_box.get('review/$id');
   Future<void> discardRejected(String id) async {

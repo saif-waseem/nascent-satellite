@@ -1,8 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
-import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../error/app_error.dart';
 
 import 'firebase_rest_auth_service.dart';
@@ -56,165 +54,71 @@ class FirestoreRestService {
     } finally {if(client==null)c.close();}
   }
 
-  Future<Map<String, dynamic>?> getDocument(String path) async {
-    final url = '$baseUrl/$path?key=$apiKey';
+  // Permission and tenant data must be authorized on each request. Local
+  // contracts and offline licenses have their own storage and lifecycle.
+  Future<http.Response> _authorized(Future<http.Response> Function() send) async {
+    if (authToken == null || authToken!.isEmpty) throw PermissionError();
+    final http.Response response;
     try {
-      // Allow unauthenticated requests
-      final response = await http.get(Uri.parse(url), headers: _headers);
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final result = _fromFirestore(data);
-        await _saveToCache(url, result);
-        return result;
-      }
-      // If unauthorized or error, try cache
-      final cached = await _getFromCache(url);
-      if (cached != null) return cached;
-      throw ServerError('فشل الحصول على البيانات من الخادم (Status: ${response.statusCode})');
-    } catch (e) {
-      debugPrint('REST ERROR: getDocument($path) -> $e');
-      final cached = await _getFromCache(url);
-      if (cached != null) return cached;
-      if (e is AppError) rethrow;
+      response = await send().timeout(const Duration(seconds: 15));
+    } catch (_) {
       throw NetworkError();
     }
+    if (response.statusCode == 401 || response.statusCode == 403) {
+      throw PermissionError();
+    }
+    if (response.statusCode != 404 && response.statusCode ~/ 100 != 2) {
+      throw ServerError();
+    }
+    return response;
+  }
+
+  Future<Map<String, dynamic>?> getDocument(String path) async {
+    final uri = Uri.parse('$baseUrl/$path?key=$apiKey');
+    final response = await _authorized(() => http.get(uri, headers: _headers));
+    if (response.statusCode == 404) return null;
+    return _fromFirestore(jsonDecode(utf8.decode(response.bodyBytes)));
   }
 
   Future<List<Map<String, dynamic>>> getCollection(String path, {String? queryParams}) async {
-    final url = '$baseUrl/$path?key=$apiKey${queryParams != null ? '&$queryParams' : ''}';
-    try {
-      // Allow unauthenticated requests
-      final response = await http.get(Uri.parse(url), headers: _headers);
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final List documents = data['documents'] ?? [];
-        final results = documents.map((doc) => _fromFirestore(doc)).toList();
-        await _saveCollectionToCache(url, results);
-        return results;
-      }
-      // If error (like 401 or network), try cache
-      return await _getCollectionFromCache(url);
-    } catch (e) {
-      debugPrint('REST ERROR: getCollection($path) -> $e');
-      return await _getCollectionFromCache(url);
-    }
+    final uri = Uri.parse('$baseUrl/$path?key=$apiKey${queryParams != null ? '&$queryParams' : ''}');
+    final response = await _authorized(() => http.get(uri, headers: _headers));
+    if (response.statusCode == 404) return [];
+    final data = jsonDecode(utf8.decode(response.bodyBytes));
+    return [for (final doc in data['documents'] ?? []) _fromFirestore(doc)];
   }
 
   Future<void> setDocument(String path, Map<String, dynamic> data, {bool isUpdate = false}) async {
     final url = '$baseUrl/$path?key=$apiKey';
     final firestoreData = _toFirestore(data, path);
     
-    // Optimistic cache update for single document
-    await _saveToCache(url, data);
-
-    // Allow unauthenticated writes, relying on Firebase Security Rules
-
-    try {
-      String requestUrl = url;
-      if (isUpdate) {
-        final fields = (firestoreData['fields'] as Map<String, dynamic>).keys;
-        if (fields.isNotEmpty) {
-          // Correctly repeat updateMask.fieldPaths for each field
-          final mask = fields.map((f) => 'updateMask.fieldPaths=$f').join('&');
-          requestUrl += '&$mask';
-        }
-      }
-
-      final response = isUpdate 
-          ? await http.patch(Uri.parse(requestUrl), body: json.encode(firestoreData), headers: _headers)
-          : await http.post(Uri.parse('$baseUrl/${path.split('/').first}?key=$apiKey&documentId=${path.split('/').last}'), body: json.encode(firestoreData), headers: _headers);
-
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        throw PermissionError();
-      } else if (response.statusCode != 200 && response.statusCode != 201) {
-        debugPrint('REST ERROR: setDocument failed ${response.statusCode}: ${response.body}');
-        throw ServerError('فشل حفظ البيانات (Status: ${response.statusCode})');
-      } else {
-        final savedData = json.decode(response.body);
-        final parsed = _fromFirestore(savedData);
-        await _saveToCache(url, parsed);
-      }
-    } catch (e) {
-      debugPrint('REST ERROR: setDocument($path) -> $e');
-      if (e is AppError) rethrow;
-      throw NetworkError();
-    }
+    final fields = (firestoreData['fields'] as Map<String, dynamic>).keys;
+    final mask = fields.map((f) => '&updateMask.fieldPaths=${Uri.encodeQueryComponent(f)}').join();
+    final collection = path.substring(0, path.lastIndexOf('/'));
+    final id = Uri.encodeQueryComponent(path.split('/').last);
+    final body = jsonEncode(firestoreData);
+    final response = await _authorized(() => isUpdate
+        ? http.patch(Uri.parse('$url$mask'), body: body, headers: _headers)
+        : http.post(Uri.parse('$baseUrl/$collection?key=$apiKey&documentId=$id'), body: body, headers: _headers));
+    if (response.statusCode == 404) throw ServerError();
   }
 
   Future<void> deleteDocument(String path) async {
-    try {
-      final response = await http.delete(Uri.parse('$baseUrl/$path?key=$apiKey'), headers: _headers);
-      if (response.statusCode != 200 && response.statusCode != 204) {
-        debugPrint('REST ERROR: deleteDocument failed ${response.statusCode}: ${response.body}');
-      }
-    } catch (e) {
-      debugPrint('REST ERROR: deleteDocument($path) -> $e');
-    }
+    final uri = Uri.parse('$baseUrl/$path?key=$apiKey');
+    await _authorized(() => http.delete(uri, headers: _headers));
   }
-
-  // --- Complex Queries ---
 
   Future<List<Map<String, dynamic>>> runQuery(String collectionId, Map<String, dynamic> structuredQuery) async {
-    final url = 'https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents:runQuery?key=$apiKey';
-    final body = {
+    final uri = Uri.parse('$baseUrl:runQuery?key=$apiKey');
+    final response = await _authorized(() => http.post(uri,headers:_headers,body:jsonEncode({
       'structuredQuery': {
-        'from': [{'collectionId': collectionId}],
         ...structuredQuery,
+        'from': [{'collectionId': collectionId}],
       }
-    };
-    // Use a hash of the body for the cache key to distinguish different reports
-    final cacheKey = 'runQuery_$collectionId' + json.encode(structuredQuery).hashCode.toString();
-
-    try {
-      // Allow unauthenticated query if authToken is null, since rules may allow it
-      final response = await http.post(Uri.parse(url), body: json.encode(body), headers: _headers);
-      if (response.statusCode == 200) {
-        final List data = json.decode(response.body);
-        final results = data
-            .where((item) => item['document'] != null)
-            .map((item) => _fromFirestore(item['document']))
-            .toList();
-        
-        await _saveCollectionToCache(cacheKey, results);
-        return results;
-      } else {
-        throw Exception('API Error ${response.statusCode}: ${response.body}');
-      }
-    } catch (e) {
-      debugPrint('REST ERROR: runQuery -> $e');
-      final cached = await _getCollectionFromCache(cacheKey);
-      if (cached.isNotEmpty) return cached;
-      rethrow;
-    }
-  }
-
-  // --- Local Caching Helpers ---
-
-  Future<void> _saveToCache(String key, Map<String, dynamic> data) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('cache_$key', json.encode(data));
-  }
-
-  Future<Map<String, dynamic>?> _getFromCache(String key) async {
-    final prefs = await SharedPreferences.getInstance();
-    final cached = prefs.getString('cache_$key');
-    if (cached != null) return json.decode(cached);
-    return null;
-  }
-
-  Future<void> _saveCollectionToCache(String key, List<Map<String, dynamic>> data) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('cache_coll_$key', json.encode(data));
-  }
-
-  Future<List<Map<String, dynamic>>> _getCollectionFromCache(String key) async {
-    final prefs = await SharedPreferences.getInstance();
-    final cached = prefs.getString('cache_coll_$key');
-    if (cached != null) {
-      final List decoded = json.decode(cached);
-      return decoded.cast<Map<String, dynamic>>();
-    }
-    return [];
+    })));
+    if (response.statusCode == 404) return [];
+    final rows = jsonDecode(utf8.decode(response.bodyBytes)) as List;
+    return [for(final row in rows) if(row['document'] != null) _fromFirestore(row['document'])];
   }
 
   // --- Data Mapping Utilities ---

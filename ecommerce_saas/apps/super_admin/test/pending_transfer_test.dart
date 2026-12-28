@@ -21,6 +21,7 @@ class Plans extends LicenseGateway {
     'id': 'job1',
     'target': 'D',
     'remaining': 1,
+    'progress': {'saved': 3, 'matched': 2, 'total': 9},
     'devices': [
       {'label': 'DCBA1234', 'ready': false},
     ],
@@ -135,6 +136,7 @@ void main() {
       }
 
       expect(find.text('نقل قيد الانتظار من B إلى D'), findsOneWidget);
+      expect(find.textContaining('المتبقي 4 من 9'), findsOneWidget);
       expect(find.textContaining('DCBA1234'), findsOneWidget);
       expect(find.text('حفظ الباقة والأجهزة'), findsNothing);
       expect(find.textContaining('نشر بيانات Firebase'), findsNothing);
@@ -148,6 +150,7 @@ void main() {
         'op': 'waive',
         'id': 'job1',
         'confirmed': true,
+        'automatic': true,
       });
       expect(find.textContaining('تم تجاوز انتظار'), findsOneWidget);
       expect(find.text('المتابعة دون انتظار باقي الأجهزة'), findsNothing);

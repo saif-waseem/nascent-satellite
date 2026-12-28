@@ -120,3 +120,20 @@ test('only owner can waive waiting, still needs one checked mover and verified f
   assert.equal((await call({op:'status'})).tier,'D');
   assert.equal((await call({op:'begin',target:'B',capacity:2})).remaining,2);
 });
+
+test('automatic plan saves, direct LAN cutover and selected-device counts',async t=>{
+ const {db}=await fixture(); t.after(()=>db.close());
+ const call=async (input,seat=null)=>(await db.query("select public.gd_transfer('local','pos',$1,$2::jsonb) as result",[seat,JSON.stringify(input)])).rows[0].result;
+ const begin=target=>call({op:'begin',target,automatic:true,capacity:2});
+ assert.equal((await begin('C_MONTHLY')).completed,true);
+ assert.equal((await call({op:'status'})).tier,'C_MONTHLY');
+ const {id}=await begin('D');
+ const progress={op:'progress',id,total:8,saved:3,matched:1};
+ assert.equal((await call({op:'status'},'one')).autoMover,true);
+ assert.equal((await call(progress,'one')).error,'denied');
+ await call({op:'ready',id},'one');await call({op:'select',id},'one');
+ assert.equal((await call({...progress,saved:8},'one')).error,'invalid');
+ assert.equal((await call(progress,'one')).recorded,true);
+ assert.equal((await call({op:'status'})).progress.saved,3);
+ assert.equal((await call({op:'status'})).tier,'C_MONTHLY');
+});

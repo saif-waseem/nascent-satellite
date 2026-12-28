@@ -261,7 +261,7 @@ class SubscriptionDialog extends HookConsumerWidget {
       }
       if(context.mounted) {
         published.value = {...?state,...result,'tier':state?['tier'] ?? current,
-            'requestedCapacity':limit};
+            'requestedCapacity':limit,'waived':true};
         info('سُجّل طلب النقل. تبقى الباقة الحالية فعّالة حتى التحقق من البيانات.');
       }
       await service.trackTransfer(tenant,module,target);
@@ -367,7 +367,10 @@ class SubscriptionDialog extends HookConsumerWidget {
           if (delta < 0 && !end.isAfter(now))
             throw StateError('التقليص يتجاوز المدة المتبقية');
           if (!context.mounted) return;
-          final yes = await showDialog<bool>(
+          final direct = plan && !store && enabled && published.value != null &&
+              tier.value != published.value?['tier'] && (limit == -1 ||
+                (oldLimit != -1 && limit >= oldLimit));
+          final yes = direct ? true : await showDialog<bool>(
             context: context,
             builder: (ctx) => AlertDialog(
               title: Text('تأكيد التعديل • ${tenant.name}'),
@@ -499,6 +502,30 @@ class SubscriptionDialog extends HookConsumerWidget {
       ),
     );
     final remote = published.value;
+    useEffect((){
+      if(store || remote?['pending']!=true) return null;
+      var stopped=false, checking=false;
+      final timer=Timer.periodic(const Duration(seconds:8),(_) async {
+        if(stopped||busy.value||checking)return;
+        checking=true;
+        try {
+          final state=await statusFor(m);
+          if(stopped||!context.mounted||busy.value)return;
+          if(state['pending']==true && state['id']==remote?['id']){
+            published.value=state;
+          } else {
+            await reviewTransfer();
+          }
+        } catch (_) {
+          // Keep the last acknowledged snapshot visible until the next read.
+        } finally { checking=false; }
+      });
+      return () { stopped=true; timer.cancel(); };
+    },[tenant.id,m,remote?['pending'],remote?['id']]);
+    final counters=remote?['progress'];
+    final total=counters?['total'] as int? ?? 0;
+    final savedCount=counters?['saved'] as int? ?? 0;
+    final matched=counters?['matched'] as int? ?? 0;
     final remoteDate = DateTime.tryParse(
       remote?['expiry']?.toString() ?? '',
     )?.toLocal();
@@ -629,7 +656,12 @@ class SubscriptionDialog extends HookConsumerWidget {
                                 style:Theme.of(context).textTheme.titleMedium),
                               if(remote['requestedCapacity'] != null)
                                 Text("حد الأجهزة المطلوب ${remote['requestedCapacity']==-1?'بلا حد':remote['requestedCapacity']}"),
-                              if(remote['remaining'] != null)
+                              if(total>0) ...[
+                                Text('آخر تحديث مؤكد من الجهاز • ${counters['at']?.toString().split('.').first ?? ''} UTC'),
+                                LinearProgressIndicator(value:(savedCount+matched)/total),
+                                Text('نُقل $savedCount • مطابق مسبقاً $matched • المتبقي ${total-savedCount-matched} من $total'),
+                              ],
+                              if(remote['remaining'] != null && remote['waived']!=true)
                                 Text("أجهزة تنتظر الفحص: ${remote['remaining']}"),
                               if(remote['devices'] is List)
                                 for(final d in (remote['devices'] as List).whereType<Map>())
@@ -641,7 +673,7 @@ class SubscriptionDialog extends HookConsumerWidget {
                                   ),
                               const SizedBox(height:8),
                               if(remote['waived']==true)
-                                const Text('تم تجاوز انتظار باقي الأجهزة. حدّث الحالة على الجهاز الذي يحمل البيانات، ثم افحصه وراجع الأرصدة قبل النقل.')
+                                const Text('تم تجاوز انتظار باقي الأجهزة. يبدأ النقل تلقائياً عند فتح التطبيق على الرئيسية المعروفة. إذا تعذر تحديد المصدر اختر الجهاز الذي يحمل البيانات.')
                               else ...[
                               if(remote['claimed']!=true && remote['remaining']!=0)
                                 OutlinedButton(onPressed:()=>reviewTransfer(waive:true),
@@ -649,7 +681,7 @@ class SubscriptionDialog extends HookConsumerWidget {
                               Text('افتح ${pos ? "الكاشير" : "عقود السيارات"} على كل جهاز مفعّل وأكّد جاهزيته. راجع العدد المتبقي في شاشة النقل، ثم أكمل المعاينة والنقل من الجهاز الرئيسي.'),
                               ],
                               const SizedBox(height:8),
-                              if(remote['claimed']==true) const Text('بدأت المعاينة. أكمل النقل على الجهاز المحدد.') else const Text('لن يتغيّر الاشتراك قبل إتمام النقل. إذا أردت تغيير الوجهة أو عدد الأجهزة، ألغِ طلب النقل أولاً بعد التأكد من توقف النسخ.'),
+                              if(remote['claimed']==true) const Text('تم تحديد جهاز النقل. تُعتمد الباقة تلقائياً بعد التحقق.') else const Text('لن يتغيّر الاشتراك قبل إتمام النقل. إذا أردت تغيير الوجهة أو عدد الأجهزة، ألغِ طلب النقل أولاً بعد التأكد من توقف النسخ.'),
                               const SizedBox(height:12),
                               FilledButton.icon(
                                 onPressed:()=>reviewTransfer(),

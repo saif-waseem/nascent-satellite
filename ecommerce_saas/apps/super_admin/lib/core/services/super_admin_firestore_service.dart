@@ -41,7 +41,7 @@ class LicenseGateway {
     if (module == 'pos' && current != target && (current == 'D' || target == 'D')) {
       await checkPersonnel(shop);
     }
-    return manage(shop, module, {'op': 'begin', 'target': target, 'capacity': limit});
+    return manage(shop, module, {'op':'begin','target':target,'capacity':limit,'automatic':true});
   }
 
   Future<PlanStatus> waiveWaiting(String shop,String module,PlanStatus shown) async {
@@ -50,7 +50,7 @@ class LicenseGateway {
       throw StateError('حدّث حالة الطلب قبل المتابعة');
     }
     try {
-      await manage(shop,module,{'op':'waive','id':id,'confirmed':true});
+      await manage(shop,module,{'op':'waive','id':id,'confirmed':true,'automatic':true});
     } catch (_) {
       // A lost acknowledgement is checked below, never resubmitted.
     }

@@ -56,7 +56,7 @@ Deno.serve(async req=>{
     if(!['seat','transfer'].includes(d.action)||!/^([a-f0-9]{64})$/.test(d.device??''))return response(400,{error:'Invalid device'});
     const deviceHash=await digest(d.device);
     if(d.action==='transfer'){
-      if(!['status','ready','select','part','read','finish'].includes(d.op))return response(400,{error:'Invalid operation'});
+      if(!['status','ready','select','progress','part','read','finish'].includes(d.op))return response(400,{error:'Invalid operation'});
       return response(200,await rpc('gd_transfer',{...base,p_device_hash:deviceHash,p_input:d}));
     }
     const hash=await codeHash();

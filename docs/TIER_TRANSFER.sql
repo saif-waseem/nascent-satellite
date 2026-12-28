@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS license_private.transfers(
  FOREIGN KEY(tenant,module) REFERENCES license_private.plans(tenant,module)
 );
 ALTER TABLE license_private.transfers ADD COLUMN IF NOT EXISTS wait_waived boolean NOT NULL DEFAULT false;
+ALTER TABLE license_private.transfers ADD COLUMN IF NOT EXISTS automatic boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS progress jsonb;
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_transition ON license_private.transfers(tenant,module) WHERE completed_at IS NULL;
 CREATE TABLE IF NOT EXISTS license_private.transfer_chunks(
  transfer_id uuid REFERENCES license_private.transfers(id) ON DELETE CASCADE,
@@ -39,6 +41,8 @@ DECLARE
  part integer:=(p_input->>'seq')::integer;
  remaining integer;
  devices jsonb;
+ automatic_request boolean:=coalesce(p_input->'automatic'='true'::jsonb,false);
+ auto_mover boolean:=false;
 BEGIN
  SELECT * INTO plan FROM license_private.plans WHERE tenant=p_tenant AND module=p_module FOR UPDATE;
  IF NOT FOUND THEN RETURN jsonb_build_object('error','unpublished'); END IF;
@@ -58,8 +62,15 @@ BEGIN
  IF op='begin' AND p_device_hash IS NULL THEN
    IF job.id IS NULL AND plan.tier=p_input->>'target' THEN RETURN jsonb_build_object('completed',true,'pending',false); END IF;
    IF job.id IS NULL AND plan.tier<>p_input->>'target' THEN
-    INSERT INTO license_private.transfers(tenant,module,source,target,capacity)
-      VALUES(p_tenant,p_module,plan.tier,p_input->>'target',(p_input->>'capacity')::integer) RETURNING * INTO job;
+    INSERT INTO license_private.transfers(tenant,module,source,target,capacity,automatic,wait_waived)
+      VALUES(p_tenant,p_module,plan.tier,p_input->>'target',(p_input->>'capacity')::integer,automatic_request,automatic_request) RETURNING * INTO job;
+    IF automatic_request AND plan.tier IN ('B','C_MONTHLY') AND job.target IN ('B','C_MONTHLY')
+       AND (job.capacity=-1 OR job.capacity >= (SELECT count(*) FROM license_private.devices
+         WHERE tenant=p_tenant AND module=p_module AND NOT revoked)) THEN
+       UPDATE license_private.transfers SET completed_at=now() WHERE id=job.id;
+       UPDATE license_private.plans SET tier=job.target,capacity=job.capacity WHERE tenant=p_tenant AND module=p_module;
+       RETURN jsonb_build_object('completed',true,'pending',false);
+    END IF;
    ELSIF job.target IS DISTINCT FROM (p_input->>'target') OR job.capacity IS DISTINCT FROM (p_input->>'capacity')::integer THEN
     RETURN jsonb_build_object('error','conflict');
    END IF;
@@ -79,7 +90,7 @@ BEGIN
    RETURN jsonb_build_object('pending',job.id IS NOT NULL,'id',job.id,'target',job.target,
      'requestedCapacity',job.capacity,'tier',plan.tier,'capacity',plan.capacity,
      'active',plan.active,'expiry',plan.expiry) || CASE WHEN job.id IS NULL THEN '{}'::jsonb
-     ELSE jsonb_build_object('remaining',remaining,'claimed',job.selected IS NOT NULL,'waived',job.wait_waived,'devices',devices) END;
+     ELSE jsonb_build_object('remaining',remaining,'claimed',job.selected IS NOT NULL,'waived',job.wait_waived,'progress',job.progress,'devices',devices) END;
  END IF;
  IF job.id IS NULL THEN RETURN jsonb_build_object('pending',false); END IF;
  IF op NOT IN ('begin','status') AND job.id::text IS DISTINCT FROM p_input->>'id' THEN RETURN jsonb_build_object('error','stale'); END IF;
@@ -88,7 +99,7 @@ BEGIN
       OR job.selected IS NOT NULL OR plan.tier<>job.source THEN
      RETURN jsonb_build_object('error','denied');
    END IF;
-   UPDATE license_private.transfers SET wait_waived=true WHERE id=job.id;
+   UPDATE license_private.transfers SET wait_waived=true,automatic=automatic_request WHERE id=job.id;
    RETURN jsonb_build_object('pending',true,'waived',true,'id',job.id);
  END IF;
  IF op='cancel' AND p_device_hash IS NULL THEN
@@ -113,6 +124,25 @@ BEGIN
  IF op='select' AND p_device_hash IS NOT NULL AND remaining=0 AND job.selected IS NULL THEN
    UPDATE license_private.transfers SET selected=p_device_hash WHERE id=job.id RETURNING * INTO job;
  END IF;
+ IF op='progress' THEN
+   IF p_device_hash IS NULL OR job.selected IS DISTINCT FROM p_device_hash OR remaining<>0
+      OR coalesce(p_input->>'total','') !~ '^[0-9]{1,9}$'
+      OR coalesce(p_input->>'saved','') !~ '^[0-9]{1,9}$'
+      OR coalesce(p_input->>'matched','') !~ '^[0-9]{1,9}$' THEN RETURN '{"error":"denied"}'; END IF;
+   IF (p_input->>'saved')::int+(p_input->>'matched')::int > (p_input->>'total')::int THEN RETURN '{"error":"invalid"}'; END IF;
+   UPDATE license_private.transfers SET progress=jsonb_build_object(
+     'saved',(p_input->>'saved')::int,'matched',(p_input->>'matched')::int,
+     'total',(p_input->>'total')::int,'at',clock_timestamp()) WHERE id=job.id;
+   RETURN '{"recorded":true}';
+ END IF;
+ IF job.automatic AND p_device_hash IS NOT NULL AND job.selected IS NULL THEN
+   SELECT count(*)=1 INTO auto_mover FROM license_private.devices WHERE tenant=p_tenant AND module=p_module AND NOT revoked;
+   IF NOT auto_mover AND job.source IN ('B','C_MONTHLY') THEN
+     SELECT t.selected=p_device_hash INTO auto_mover FROM license_private.transfers t
+       WHERE t.tenant=p_tenant AND t.module=p_module AND t.completed_at IS NOT NULL AND t.target IN ('B','C_MONTHLY')
+       AND t.selected IS NOT NULL ORDER BY t.completed_at DESC LIMIT 1;
+   END IF;
+ END IF;
  IF op IN ('part','read','finish') THEN
    IF p_device_hash IS NULL OR job.selected IS DISTINCT FROM p_device_hash OR remaining<>0 THEN RETURN jsonb_build_object('error','wait'); END IF;
    IF op='part' AND job.source='D' THEN
@@ -136,7 +166,7 @@ BEGIN
    RETURN jsonb_build_object('pending',false,'completed',true,'retainUntil',job.retain_until);
  END IF;
  RETURN jsonb_build_object('pending',true,'id',job.id,'source',job.source,'target',job.target,'remaining',remaining,
-   'waived',job.wait_waived,'selected',job.selected=p_device_hash,'claimed',job.selected IS NOT NULL,
+   'autoMover',coalesce(auto_mover,false),'waived',job.wait_waived,'selected',job.selected=p_device_hash,'claimed',job.selected IS NOT NULL,
    'ready',exists(SELECT 1 FROM license_private.transfer_ready WHERE transfer_id=job.id AND device_hash=p_device_hash));
 END $$;
 REVOKE ALL ON FUNCTION public.gd_transfer(text,text,text,jsonb) FROM PUBLIC,anon,authenticated;

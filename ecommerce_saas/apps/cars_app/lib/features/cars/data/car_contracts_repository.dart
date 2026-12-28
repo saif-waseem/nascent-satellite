@@ -48,7 +48,7 @@ class CarTransfer extends TransferData{
     }
     return rows;
   }
-  @override Future<void> save(Rows rows,bool cloud)async{
+  @override Future<void> save(Rows rows,bool cloud,{void Function(int,int)? report})async{
     final todo=<String,RecordMap>{};
     for(final row in rows){
       final id=row['id'] as String;
@@ -58,6 +58,9 @@ class CarTransfer extends TransferData{
     for(final old in await read(cloud)){
       if(canonical(todo.remove(old['id']))!=canonical(old))throw StateError('تعارض في عقد ${old['id']}');
     }
+    final matched=rows.length-todo.length;
+    var written=0;
+    report?.call(0,matched);
     for(final r in todo.values){
       final c=await repo._decodeContract(r['body']);
       if(cloud){
@@ -72,6 +75,7 @@ class CarTransfer extends TransferData{
         if(repo._box.containsKey(c.id))throw StateError('معرف عقد مكرر');
         await repo._box.put(c.id,c);
       }
+      report?.call(++written,matched);
     }
     if(!cloud)await repo._box.flush();
   }

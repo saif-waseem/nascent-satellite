@@ -10,11 +10,42 @@ class NoLedgerWrites implements TransferData {
   @override
   Future<void> checkPending() => throw StateError('unexpected data check');
   @override
-  Future<void> save(Rows rows, bool cloud) =>
+  Future<void> save(Rows rows, bool cloud, {void Function(int, int)? report}) =>
       throw StateError('unexpected write');
 }
 
 void main() {
+  testWidgets(
+    'automatic request rechecks the server and stops on cancellation without writes',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      int reads = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TransferPage(
+            tenant: 'shop',
+            module: 'pos',
+            job: {
+              'id': '1',
+              'source': 'A',
+              'target': 'D',
+              'autoMover': true,
+              'pending': true,
+              'remaining': 1,
+            },
+            data: NoLedgerWrites(),
+            readStatus: () async {
+              reads++;
+              return {'pending': false};
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(reads, 1);
+      expect(find.textContaining('انتهى طلب النقل'), findsOneWidget);
+    },
+  );
   testWidgets(
     'waiver refresh still checks this device, and cancelled jobs never write',
     (tester) async {

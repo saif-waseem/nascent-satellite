@@ -186,7 +186,7 @@ class PosTransfer extends TransferData {
   }
 
   @override
-  Future<void> save(Rows rows, bool cloud) async {
+  Future<void> save(Rows rows, bool cloud, {void Function(int,int)? report}) async {
     final target = await read(cloud);
     final incoming = {
       for (final row in rows) (row['collection'], row['id']): row,
@@ -220,8 +220,12 @@ class PosTransfer extends TransferData {
       ...rows.where((r)=>!open(r)),
       ...rows.where(open),
     ];
+    final matched=rows.length-incoming.length;
+    var written=0;
+    report?.call(0,matched);
     if (!cloud) {
       await local(insert: ordered.where((r)=>incoming.containsKey((r['collection'],r['id']))).toList());
+      report?.call(incoming.length,matched);
       return;
     }
     final sqlIds = {
@@ -276,6 +280,7 @@ class PosTransfer extends TransferData {
         if (res.statusCode != 201)
           throw StateError('تعذّر نسخ $name إلى Supabase');
       }
+      if(incoming.containsKey((name,id)))report?.call(++written,matched);
     }
   }
 }

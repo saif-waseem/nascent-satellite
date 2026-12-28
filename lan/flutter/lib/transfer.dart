@@ -14,7 +14,7 @@ typedef Rows = List<RecordMap>;
 
 abstract class TransferData {
   Future<Rows> read(bool cloud);
-  Future<void> save(Rows rows, bool cloud);
+  Future<void> save(Rows rows, bool cloud, {void Function(int saved, int matched)? report});
   Future<void> checkPending();
 }
 
@@ -79,7 +79,50 @@ class _TransferPageState extends State<TransferPage> {
   String get target => job['target'];
   String message = '';
   bool busy = false, done = false;
-  double? progress;
+  int total=0,saved=0,matched=0;
+  String stage='';
+  bool attempted=false;
+  DateTime? lastSent;
+  Future<void> sending=Future.value();
+
+  void count(int written,int existing) {
+    if(written<0||existing<0||written+existing>total)throw StateError('عدد سجلات غير مطابق');
+    saved=written;
+    matched=existing;
+    if(mounted)setState((){});
+    final now=DateTime.now();
+    if(lastSent!=null && now.difference(lastSent!).inSeconds<4 && written+existing<total)return;
+    lastSent=now;
+    final snapshot={'total':total,'saved':written,'matched':existing};
+    sending=sending.then((_)async{
+      try {await call('progress',snapshot);} catch (_) {
+        // Do not turn a missed progress notification into a duplicate import.
+      }
+    });
+  }
+
+  @override
+  void initState(){
+    super.initState();
+    scheduleTransfer();
+  }
+  void scheduleTransfer(){
+    if(attempted || job['autoMover']!=true || job['claimed']==true || done || busy)return;
+    if((networkTier(source)||networkTier(target))&&!masterConfigured(widget.tenant))return;
+    attempted=true;
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(!mounted||busy||done)return;
+      run(()async{
+        stage='جاري فحص المصدر والمعلّقات';
+        await updateStatus();
+        if(done || !mounted || job['autoMover']!=true || job['claimed']==true)return;
+        if(job['ready']!=true)await ready();
+        if(!mounted||done||job['ready']!=true||job['remaining']!=0||job['autoMover']!=true)return;
+        await preview(automatic:true);
+        if(mounted && prepared!=null)await finish();
+      });
+    });
+  }
   Rows? prepared;
   Future<RecordMap> call(String op, [RecordMap? extra]) => DeviceSeat.transfer(
     widget.tenant,
@@ -136,6 +179,7 @@ class _TransferPageState extends State<TransferPage> {
       if (widget.job['id'] != job['id'] || widget.job['selected'] != true ||
           widget.job['remaining'] != 0) prepared=null;
       job=widget.job;
+      scheduleTransfer();
     }
     if(old.tenant!=widget.tenant || old.module!=widget.module) {
       label=DeviceSeat.transferLabel(widget.tenant,widget.module);
@@ -162,7 +206,7 @@ class _TransferPageState extends State<TransferPage> {
       if (mounted)
         setState(() {
           busy = false;
-          progress = null;
+          stage = '';
         });
     }
   }
@@ -255,7 +299,7 @@ class _TransferPageState extends State<TransferPage> {
     message = await openMasterSetup(widget.tenant, widget.module);
   }
 
-  Future<void> preview() async {
+  Future<void> preview({bool automatic=false}) async {
     if (networkTier(source) || networkTier(target)) {
       if (Platform.isWindows && !masterConfigured(widget.tenant)) {
         if(networkTier(source)) throw StateError('استخدم الرئيسية الأصلية أو استعد نسختها قبل النقل.');
@@ -267,6 +311,7 @@ class _TransferPageState extends State<TransferPage> {
     if(networkTier(source)) await checkNetwork();
     final data = await read(source);
     if (data.isEmpty) {
+      if(automatic)throw StateError('المصدر فارغ. تحقّق من الجهاز قبل المتابعة اليدوية.');
       if (!mounted) return;
       final confirmed = await showDialog<bool>(
         context: context,
@@ -298,6 +343,11 @@ class _TransferPageState extends State<TransferPage> {
 
   Future<void> finish() async {
     final rows = prepared!;
+    stage='التحقق من المصدر وحفظ نسخة الأمان';
+    total=rows.length;
+    saved=matched=0;
+    lastSent=null;
+    if(mounted)setState((){});
     await widget.data.checkPending();
     final current = await status();
     if (current['pending'] == false) {
@@ -347,20 +397,34 @@ class _TransferPageState extends State<TransferPage> {
           throw StateError('تغيّر الأرشيف. ألغِ طلب النقل وأعده');
         parts++;
         if (mounted)
-          setState(() => progress = (start + chunk.length) / encoded.length);
+          setState(() => stage = 'تم تأكيد $parts من ${(encoded.length/240000).ceil()} جزء من الأرشيف');
       }
     }
+    stage='نقل البيانات';
+    count(0,0);
     if (networkTier(target)) {
-      if (!networkTier(source)) await master(rows);
+      final existing=await master();
+      final index={for(final r in rows)(r['collection'],r['id']):r};
+      final same=existing.where((r)=>canonical(index[(r['collection'],r['id'])])==canonical(r)).length;
+      if (!networkTier(source)) {
+        final imported=await master(rows);
+        if(fingerprint(imported)!=signature) throw StateError('لم تتطابق سجلات الرئيسية');
+      } else if(fingerprint(existing)!=signature) {
+        throw StateError('تغيّرت بيانات الرئيسية');
+      }
+      count(total-same,same);
     } else {
-      await widget.data.save(rows, target == 'D');
+      await widget.data.save(rows, target == 'D', report:count);
     }
+    stage='التحقق النهائي من الأرصدة والسجلات';
+    if(mounted)setState((){});
     if (signature != fingerprint(await read(target)))
       throw StateError('الأعداد أو الأرصدة غير متطابقة. بقيت الباقة السابقة');
     if (signature != fingerprint(await read(source)))
       throw StateError(
         'تغيرت بيانات المصدر أثناء النقل. راجع السجلات قبل المتابعة',
       );
+    await sending;
     final result = await call('finish', {'verified': true, 'parts': parts});
     if (result['completed'] != true) throw StateError('تحقق من حالة الطلب');
     await closeJob(
@@ -454,7 +518,7 @@ class _TransferPageState extends State<TransferPage> {
             else if (job['remaining'] == 0 &&
                 (job['claimed'] != true || job['selected'] == true))
               OutlinedButton(
-                onPressed: () => run(preview),
+                onPressed: () => run(() => preview()),
                 child: const Text('اختيار هذا الجهاز ومعاينة البيانات'),
               )
             else
@@ -474,7 +538,11 @@ class _TransferPageState extends State<TransferPage> {
               ),
             ],
           ],
-          if (busy) LinearProgressIndicator(value: progress),
+          if (busy && stage.isNotEmpty) Text(stage),
+          if(total>0 && !done)...[
+            LinearProgressIndicator(value:(matched+saved)/total),
+            Text('نُقل $saved • مطابق مسبقاً $matched • المتبقي ${total-saved-matched} من $total'),
+          ] else if (busy) const LinearProgressIndicator(),
           if (done) Text(completion),
           Text(message),
           if (done && !busy && widget.onFinished != null)

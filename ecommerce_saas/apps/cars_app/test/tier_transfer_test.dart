@@ -19,8 +19,13 @@ void main(){
     await box.put(c.id,c);
     final rows=await t.read(false);
     await box.clear();
-    await t.save(rows,false);
-    await t.save(rows,false);
+    final acknowledgements=<(int,int)>[];
+    void report(int saved,int matched)=>acknowledgements.add((saved,matched));
+    await t.save(rows,false,report:report);
+    expect(acknowledgements,[(0,0),(1,0)]);
+    acknowledgements.clear();
+    await t.save(rows,false,report:report);
+    expect(acknowledgements,[(0,1)]);
     expect(box.length,1);
     expect(box.get('x')!.contractNumber,'24');
     expect(box.get('x')!.priceRemaining,4);

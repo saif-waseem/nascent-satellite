@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 const db = "projects/my-store-b0723/databases/(default)/documents/";
 const str = (stringValue: string) => ({ stringValue });
 const user = { uid: "buyer-a", email: "a@example.invalid" };
-function fixture() {
+function fixture(
+  find: (name: string, where: any) => Promise<any[]> = async () => [],
+) {
   const docs = new Map<string, any>();
   let v = 0;
   const set = (name: string, fields: any) =>
@@ -22,7 +24,7 @@ function fixture() {
         else set(w.update.name, w.update.fields);
       }
     },
-    query: async () => [],
+    query: find,
     request: async () => Response.json({}),
     isReviewer: async (t, e) => t === "demo" && e === "admin@example.invalid",
   });
@@ -63,7 +65,11 @@ Deno.test("verified buyer self-service, restore once and strict expiration", asy
 });
 Deno.test("legacy deletion requires store reviewer and cannot start the timer at request time", async () => {
   const f = fixture();
-  f.set(f.p, { name: str("old"), password: str("example-only") });
+  f.set(f.p, {
+    tenantId: str("demo"),
+    name: str("old"),
+    password: str("example-only"),
+  });
   await f.act("delete", user, { password: "example-only" });
   assert.ok(!f.docs.has(f.a));
   await assert.rejects(f.act("approve"));
@@ -72,4 +78,69 @@ Deno.test("legacy deletion requires store reviewer and cannot start the timer at
   await f.act("restore");
   assert.equal(f.docs.get(f.p).fields.password, undefined);
   assert.equal(f.docs.get(f.p).fields.identityUid.stringValue, user.uid);
+});
+Deno.test("a mismatched shop, binding, review or archive cannot alter a buyer", async () => {
+  for (const which of ["profile", "binding", "review", "archive"]) {
+    const f = fixture();
+    await f.act("register", user, {
+      name: "Customer",
+      address: "Demo address",
+    });
+    if (which === "profile") f.docs.get(f.p).fields.tenantId = str("other");
+    if (which === "binding") {
+      f.docs.get(db + "buyer_identity/demo_12345678").fields.tenant = str(
+        "other",
+      );
+    }
+    if (which === "review") {
+      f.set(db + "buyer_review_requests/demo_12345678", {
+        tenant: str("other"),
+      });
+    }
+    if (which === "archive") {
+      await f.act("delete");
+      f.docs.get(f.a).fields.profile.mapValue.fields.tenantId = str("other");
+    }
+    const before = structuredClone(f.docs);
+    await assert.rejects(f.act(which === "archive" ? "restore" : "delete"));
+    assert.deepEqual(f.docs, before);
+  }
+});
+
+Deno.test("purge filters by tenant and buyer, rejecting a mixed result before redaction", async () => {
+  let mixed = true;
+  const f = fixture(async (collection, condition) => {
+    assert.equal(collection, "orders");
+    assert.equal(condition.compositeFilter.op, "AND");
+    const parts = condition.compositeFilter.filters.map((v: any) =>
+      v.fieldFilter
+    );
+    assert.deepEqual(
+      parts.map((v: any) => [v.field.fieldPath, v.op, v.value.stringValue]),
+      [["tenantId", "EQUAL", "demo"], ["userId", "EQUAL", "demo_12345678"]],
+    );
+    return [
+      f.docs.get(db + "orders/a"),
+      ...(mixed ? [f.docs.get(db + "orders/b")] : []),
+    ];
+  });
+  await f.act("register", user, { name: "Customer", address: "Demo address" });
+  await f.act("delete");
+  f.docs.get(f.a).fields.expiresAt.timestampValue = new Date(0).toISOString();
+  for (const [id, tenant] of [["a", "demo"], ["b", "other"]]) {
+    f.set(db + "orders/" + id, {
+      tenantId: str(tenant),
+      userId: str("demo_12345678"),
+    });
+  }
+  const before = structuredClone(f.docs);
+  await assert.rejects(f.api.purge(f.docs.get(f.a)));
+  assert.deepEqual(f.docs, before);
+  mixed = false;
+  await f.api.purge(f.docs.get(f.a));
+  assert.match(
+    f.docs.get(db + "orders/a").fields.userId.stringValue,
+    /^deleted-/,
+  );
+  assert.deepEqual(f.docs.get(db + "orders/b"), before.get(db + "orders/b"));
 });

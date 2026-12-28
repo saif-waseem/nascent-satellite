@@ -112,7 +112,7 @@ const CORS = {
     "authorization,apikey,content-type,x-buyer-token",
   "Content-Type": "application/json",
 };
-export { request as firestoreRequest, db as staffDatabase };
+export { db as staffDatabase, request as firestoreRequest };
 
 export async function firebaseIdentity(token: string) {
   const key = "AIzaSyCjmGWBANCyPt3sFF6L7Cxp1N1I_w_E5Ws";
@@ -153,7 +153,22 @@ export function lifecycle(deps = { read, commit, query, isReviewer, request }) {
   } = deps;
   async function purge(d: Fields) {
     const key = d.name.split("/").pop();
+    const tenant = d.fields?.profile?.mapValue?.fields?.tenantId?.stringValue;
+    requireThat(
+      idOk(tenant) && key.startsWith(tenant + "_") &&
+        /^\d{8,15}$/.test(key.slice(tenant.length + 1)) &&
+        d.name === doc("buyer_deletions", key),
+      409,
+      "تعذر تأكيد متجر طلب الحذف",
+    );
     const profile = await readDoc(doc("users", key));
+    const binding = await readDoc(doc("buyer_identity", key));
+    requireThat(
+      field(profile, "tenantId") === tenant &&
+        field(binding, "tenant") === tenant,
+      409,
+      "تغير ارتباط المشتري بالمتجر",
+    );
     if (!profile || field(profile, "accountState") !== "pendingDeletion") {
       throw new Failure(409, "تغيرت حالة الحساب");
     }
@@ -162,7 +177,23 @@ export function lifecycle(deps = { read, commit, query, isReviewer, request }) {
     // Redact buyer contact data while retaining the merchant's financial order.
     const orders = await findDocs(
       "orders",
-      filter("userId", "EQUAL", str(key)),
+      {
+        compositeFilter: {
+          op: "AND",
+          filters: [
+            filter("tenantId", "EQUAL", str(tenant)),
+            filter("userId", "EQUAL", str(key)),
+          ],
+        },
+      },
+    );
+    requireThat(
+      orders.every((order: Fields) =>
+        field(order, "tenantId") === tenant && field(order, "userId") === key &&
+        order.name === doc("orders", order.name.split("/").pop())
+      ),
+      409,
+      "سجل طلب غير مطابق لحساب المشتري",
     );
     if (orders.length) {
       await writeDocs(orders.map((o: Fields) => ({
@@ -197,7 +228,6 @@ export function lifecycle(deps = { read, commit, query, isReviewer, request }) {
     const stats = (await sub.json()).documents ?? [];
     if (stats.length) await writeDocs(stats.map(remove));
     if (orders.length === 100 || stats.length === 100) return;
-    const binding = await readDoc(doc("buyer_identity", key));
     await writeDocs([
       remove(profile),
       remove(d),
@@ -242,6 +272,18 @@ export function lifecycle(deps = { read, commit, query, isReviewer, request }) {
       readDoc(q),
       readDoc(a),
     ]);
+    requireThat(
+      (!profile || field(profile, "tenantId") === tenant) &&
+        (!binding || field(binding, "tenant") === tenant) &&
+        (!review ||
+          (field(review, "tenant") === tenant &&
+            field(review, "phone") === phone)) &&
+        (!archive ||
+          archive.fields?.profile?.mapValue?.fields?.tenantId?.stringValue ===
+            tenant),
+      409,
+      "لم تتطابق بيانات الحساب مع المتجر",
+    );
     if (input.action === "register") {
       if (
         profile && binding && field(binding, "uid") === actor.uid && !archive

@@ -7,15 +7,27 @@ async function digest(value:string){
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));
   return Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
 }
+class TransferConflict extends Error {}
 async function rpc(name:string,body:unknown){
   const r=await fetch(url+'/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:role,Authorization:'Bearer '+role,'content-type':'application/json'},body:JSON.stringify(body)});
-  if(!r.ok)throw Error('Licensing database unavailable');
+  if(!r.ok){
+    if(name==='gd_set_plan' && r.status===400){
+      const detail=await r.json().catch(()=>null);
+      if(detail?.code==='P0001'){
+        if(detail.message==='Pending transfer')throw new TransferConflict('pending_transfer');
+        if(detail.message==='Transfer required')throw new TransferConflict('transfer_required');
+      }
+    }
+    console.error('license.rpc',{operation:name,status:r.status});
+    throw Error('Licensing database unavailable');
+  }
   const text=await r.text();return text?JSON.parse(text):null;
 }
 Deno.serve(async req=>{
   if(req.method!=='POST')return response(405,{error:'POST required'});
   try{
-    const d=await req.json();
+    const d=await req.json().catch(()=>null);
+    if(!d || typeof d!=='object')return response(400,{error:'Invalid request'});
     if(typeof d.tenant!=='string'||!d.tenant.length||d.tenant.length>150||!['pos','cars'].includes(d.module))return response(400,{error:'Invalid subscription'});
     const base={p_tenant:d.tenant,p_module:d.module};
     const code=typeof d.code==='string'?d.code.trim().toUpperCase():'';
@@ -26,6 +38,10 @@ Deno.serve(async req=>{
       if(!token)return response(403,{error:'Super admin required'});
       const identity=await fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key='+firebaseKey,
         {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({idToken:token})});
+      if(identity.status===429 || identity.status>=500){
+        console.error('license.identity',{status:identity.status});
+        return response(503,{error:'Identity service unavailable'});
+      }
       const user=identity.ok?(await identity.json()).users?.[0]:null;
       if(!user?.localId||user.disabled||(owner ? user.localId!==owner : await rpc('gd_is_license_owner',{p_uid:user.localId})!==true))return response(403,{error:'Super admin required'});
       if(d.action==='manageTransfer'){
@@ -50,5 +66,8 @@ Deno.serve(async req=>{
       if(transfer?.pending)decision.transfer=transfer;
     }
     return response(decision?.allowed?200:403,decision);
-  }catch{return response(503,{error:'Licensing service unavailable'});}
+  }catch(error){
+    if(error instanceof TransferConflict)return response(409,{reason:error.message});
+    return response(503,{error:'Licensing service unavailable'});
+  }
 });

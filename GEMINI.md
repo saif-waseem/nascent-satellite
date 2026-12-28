@@ -4,7 +4,7 @@
 
 **ابدأ من [فرع الإصلاحات](https://github.com/saif-waseem/nascent-satellite/tree/fixes) حتى إن كنت تقرأ هذا الملف من فرع آخر.** اترك `development` للإضافات اللاحقة، واحتفظ بـ `main` للإصدار المعتمد.
 
-سيف يريد أن نعمل بالتناوب على نظام GD ART. ابدأ من [خريطة المشروع](docs/WORK_MAP.md) و[قائمة المتبقي المحدثة](docs/handoffs/CODEX-007.md) و[مراجعة الدوام](docs/handoffs/CODEX-006.md) و[اعتماد المدير](docs/handoffs/CODEX-005.md) و[حماية السجلات](docs/handoffs/CODEX-004.md) و[الموظفين](docs/handoffs/CODEX-003.md) و[إصلاحات الأجهزة](docs/handoffs/CODEX-002.md) و[السياق السابق](docs/handoffs/CODEX-001.md). حدّد الفرع ونتيجة `git rev-parse HEAD` قبل البدء. استخدم نسخة مستقلة من `origin/fixes` حتى لا يتعارض عملنا. اتبع [تعليمات البدء](README.md).
+سيف يريد أن نعمل بالتناوب على نظام GD ART. ابدأ من [خريطة المشروع](docs/WORK_MAP.md) و[قائمة المتبقي المحدثة](docs/handoffs/CODEX-008.md) و[الدوام](docs/handoffs/CODEX-007.md) و[مراجعة الدوام](docs/handoffs/CODEX-006.md) و[اعتماد المدير](docs/handoffs/CODEX-005.md) و[حماية السجلات](docs/handoffs/CODEX-004.md) و[الموظفين](docs/handoffs/CODEX-003.md) و[إصلاحات الأجهزة](docs/handoffs/CODEX-002.md) و[السياق السابق](docs/handoffs/CODEX-001.md). حدّد الفرع ونتيجة `git rev-parse HEAD` قبل البدء. استخدم نسخة مستقلة من `origin/fixes` حتى لا يتعارض عملنا. اتبع [تعليمات البدء](README.md).
 
 ## المهمة الأولى • GEMINI-001
 

@@ -6,10 +6,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class TemporaryLicenseFailure implements Exception {
   final int status;
-  TemporaryLicenseFailure(this.status);
+  final String? requestId;
+  final DateTime occurredAt = DateTime.now().toUtc();
+  TemporaryLicenseFailure(this.status,{this.requestId});
   @override
   String toString() =>
-      'تعذّر تأكيد استجابة خدمة الترخيص ($status). تحقّق من الباقة المنشورة قبل إعادة المحاولة.';
+      'تعذّر تأكيد استجابة خدمة الترخيص ($status). تحقّق من الباقة المنشورة قبل إعادة المحاولة. '
+      '${occurredAt.toIso8601String()}${requestId==null?'':' • $requestId'}';
 }
 
 class SeatDenied implements Exception {
@@ -100,8 +103,14 @@ class DeviceSeat {
         request.headers.set('x-firebase-token', firebaseToken);
       request.write(jsonEncode(data));
       final reply = await request.close().timeout(const Duration(seconds: 15));
-      if ([502, 503, 504].contains(reply.statusCode))
-        throw TemporaryLicenseFailure(reply.statusCode);
+      if ([502, 503, 504].contains(reply.statusCode)) {
+        final id=reply.headers['sb-request-id']?.firstOrNull;
+        throw TemporaryLicenseFailure(reply.statusCode,
+          requestId:id!=null && RegExp(r'^[a-fA-F0-9-]{16,64}$').hasMatch(id)?id:null);
+      }
+      if(data['action']=='staff' && reply.statusCode==404) {
+        throw StateError('خدمة الموظفين والدوام غير متاحة على الخادم. راجع سوبر أدمن');
+      }
       final result =
           jsonDecode(
                 await utf8.decoder
@@ -112,6 +121,10 @@ class DeviceSeat {
               as Map<String, dynamic>;
       if (reply.statusCode != 200) {
         switch (result['reason']) {
+          case 'pending_transfer':
+            throw StateError('هناك نقل باقة قيد التنفيذ. أكمل النقل أو ألغِه قبل تعديل الباقة أو عدد الأجهزة.');
+          case 'transfer_required':
+            throw StateError('توجد أجهزة مفعلة. استخدم نقل بيانات الاشتراك لتغيير الباقة.');
           case 'capacity':
             throw SeatDenied('اكتمل عدد الأجهزة المسموح بها في هذا الاشتراك');
           case 'revoked':
@@ -180,7 +193,7 @@ class DeviceSeat {
     required String? code,
     required DateTime? expiry,
   }) async {
-    await _call({
+    final result=await _call({
       'action': 'configure',
       'tenant': tenant,
       'module': module,
@@ -190,6 +203,7 @@ class DeviceSeat {
       'code': code,
       'expiry': expiry?.toUtc().toIso8601String(),
     }, firebaseToken: token);
+    if(result['saved']!=true){throw StateError('لم يؤكّد الخادم حفظ الاشتراك. تحقّق من حالة المزامنة');}
   }
 
   // Validate both freshly received and stored responses. A malformed

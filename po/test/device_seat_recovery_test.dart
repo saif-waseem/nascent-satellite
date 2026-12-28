@@ -52,9 +52,33 @@ void main() {
         );
         final reply = replies.removeAt(0);
         r.response.statusCode = reply.$1;
+        r.response.headers.set('sb-request-id','00000000-0000-0000-0000-000000000123');
         r.response.write(jsonEncode(reply.$2));
         await r.response.close();
       });
+    });
+    test('an unconfirmed plan never reports success, 503 includes a safe timestamp and reference',()async{
+      replies.addAll([(200,{}),(503,{}),(503,{})]);
+      Future<void> save()=>DeviceSeat.configure(token:'fixture',tenant:'shop',module:'pos',tier:'B',capacity:2,active:true,code:'private-code',expiry:DateTime.utc(2030));
+      await expectLater(save(),throwsStateError);
+      await expectLater(save(),throwsA(isA<TemporaryLicenseFailure>()
+        .having((e)=>e.requestId,'reference','00000000-0000-0000-0000-000000000123')
+        .having((e)=>e.occurredAt.isUtc,'utc',true)
+        .having((e)=>e.toString(),'private',isNot(contains('private-code')))));
+      expect(requests,hasLength(3));
+      expect(requests.last,requests[1]);
+    });
+    test('unpublished staff service is not treated as an expired subscription',()async{
+      replies.add((404,{}));
+      await expectLater(DeviceSeat.staff('shop',{'op':'list','table':'attendance'}),throwsA(isA<StateError>().having((e)=>e.message,'reason',contains('الدوام'))));
+      expect(requests,hasLength(1));
+    });
+    test('plan conflicts do not retry as an outage',()async{
+      for(final reason in ['pending_transfer','transfer_required']){
+        replies.add((409,{'reason':reason}));
+        await expectLater(DeviceSeat.configure(token:'fixture',tenant:'shop',module:'pos',tier:'B',capacity:2,active:true,code:'fixture',expiry:DateTime.utc(2030)),throwsA(isA<StateError>().having((e)=>e.message,'reason',contains('نقل'))));
+      }
+      expect(requests.length,2);
     });
     test('staff setup separates the owner token from the device and never retries a grant',()async{
       replies.addAll([(200,{'code':'fixture'}),(503,{})]);

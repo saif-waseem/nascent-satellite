@@ -52,7 +52,10 @@ class MainActivity : FlutterActivity() {
                         val prefs = store()
                         val id = call.argument<String>("uid")!!
                         val edit = prefs.edit()
-                        if(prefs.getString("uid", null) != id) edit.clear().putString("last",call.argument<String>("last"))
+                        if(prefs.getString("uid", null) != id) {
+                            NotificationManagerCompat.from(this).cancel(713)
+                            edit.clear().putString("last",call.argument<String>("last"))
+                        }
                         for(k in listOf("uid","appId","apiKey","projectId","publishable","bucket","sender")) edit.putString(k,call.argument<String>(k)!!)
                         edit.apply()
                         val job = PeriodicWorkRequest.Builder(HealthWorker::class.java,15,TimeUnit.MINUTES)
@@ -134,6 +137,7 @@ class HealthWorker(private val ctx:Context, params: WorkerParameters):Worker(ctx
         val test=inputData.getBoolean("test",false)
         if(!ctx.enabled())return Result.success()
         return try {
+            val owner=field("uid")
             val rows=load()
             val last=prefs.getString("last","") ?: ""
             val fresh=(0 until rows.length()).map{rows.getJSONObject(it)}
@@ -157,7 +161,8 @@ class HealthWorker(private val ctx:Context, params: WorkerParameters):Worker(ctx
                 .setContentTitle(title).setContentText(message).setContentIntent(open)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH).build()
-            if(!ctx.enabled() || isStopped)return Result.success()
+            if(!ctx.enabled() || isStopped || prefs.getString("uid",null)!=owner ||
+                FirebaseAuth.getInstance().currentUser?.uid!=owner)return Result.success()
             NotificationManagerCompat.from(ctx).notify(if(test)714 else 713,n)
             if(!test)prefs.edit().putString("last",fresh.first().getString("last_seen")).commit()
             Result.success()

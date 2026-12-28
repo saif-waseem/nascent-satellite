@@ -19,13 +19,14 @@ class _HealthBellState extends State<HealthBell> {
   static const bridge = MethodChannel('gd/health');
   bool get android =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-  bool background = false, initialized = false, opening = false;
+  bool background = false, opening = false;
+  String? configuredUid;
   Future<void> configure(List rows) async {
     if (!android) return;
     try {
       final user = FirebaseAuth.instance.currentUser;
       if (user == null) return;
-      if (!initialized) {
+      if (configuredUid!=user.uid) {
         final options = Firebase.app().options;
         await bridge.invokeMethod('setup', {
           'uid': user.uid,
@@ -37,7 +38,7 @@ class _HealthBellState extends State<HealthBell> {
           'publishable': Health.key,
           'last': rows.isEmpty ? '' : rows.first['last_seen'],
         });
-        initialized = true;
+        configuredUid=user.uid;
       }
       background = await bridge.invokeMethod<bool>('enabled') ?? false;
     } catch (_) {

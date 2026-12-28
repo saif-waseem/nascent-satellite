@@ -27,7 +27,7 @@ void startCashier({
   var started = false;
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
-    Health.install('pos',203,online:false);
+    Health.install('pos',206,online:false);
     runApp(const MaterialApp(home: Scaffold(body: Center(child: CircularProgressIndicator()))));
     await LocalDbService.init();
 

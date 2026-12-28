@@ -42,6 +42,8 @@ object OrderChannel{
                     p.edit().clear().apply()
                     job.cancelUniqueWork(JOB)
                     NotificationManagerCompat.from(a).cancel(ALERT)
+                    result.success(call.method=="clear")
+                    return@setMethodCallHandler
                 }else{
                     val changed=field!=p.getString("field",null)||uid!=p.getString("uid",null)
                     if(changed){
@@ -57,7 +59,7 @@ object OrderChannel{
                        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
                     job.enqueueUniquePeriodicWork(JOB,if(changed)ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE else ExistingPeriodicWorkPolicy.KEEP,jobRequest)
                 }
-                result.success(null)
+                result.success(true)
             }catch(_:Exception){result.error("orders","تعذّر جدولة الإشعارات",null)}
         }
     }
@@ -76,6 +78,7 @@ class OrderWorker(private val ctx:Context,params: WorkerParameters):Worker(ctx,p
         return try{
             val manager=NotificationManagerCompat.from(ctx)
             if(!valid()||!manager.areNotificationsEnabled())return Result.success()
+            if(Build.VERSION.SDK_INT>=26 && manager.getNotificationChannel(CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE)return Result.success()
             val db=FirebaseFirestore.getInstance()
             val cursor=Timestamp(prefs.getLong("sec",0),prefs.getInt("nano",0))
             val snapshot=Tasks.await(db.collection("orders").whereGreaterThan(field,cursor)

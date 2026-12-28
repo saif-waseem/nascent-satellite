@@ -14,19 +14,26 @@ class OrderAlerts {
   }
 
   static String? _bound;
-  static Future<void> watch(String tenant, [String? buyer]) async {
+  static int _generation = 0;
+  static Future<void> watch(
+    String tenant, [
+    String? buyer,
+    bool renew = false,
+  ]) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     final scope = tenant.isEmpty ? '' : field(tenant, buyer);
-    if (_bound == scope) return;
-    _bound = scope;
+    if (!renew && _bound == scope && scope.isNotEmpty) return;
+    final attempt = ++_generation;
+    _bound = null;
     try {
-      await _bridge.invokeMethod(tenant.isEmpty ? 'clear' : 'watch', {
-        'tenant': tenant,
-        'buyer': buyer ?? '',
-        'field': scope,
-      });
+      final accepted = await _bridge.invokeMethod<bool>(
+        tenant.isEmpty ? 'clear' : 'watch',
+        {'tenant': tenant, 'buyer': buyer ?? '', 'field': scope},
+      );
+      if (attempt == _generation && accepted == true && scope.isNotEmpty)
+        _bound = scope;
     } catch (_) {
-      if (_bound == scope) _bound = null;
+      // Leave the scope unbound for a retry after auth or app resume.
     }
   }
 }

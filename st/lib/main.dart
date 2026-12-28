@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:gd_health/order_alerts.dart';
 import 'package:gd_health/gd_health.dart';
 import 'package:flutter/material.dart';
@@ -23,7 +24,7 @@ final localCacheServiceProvider = Provider((ref) => LocalCacheService());
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-    Health.install('admin',const int.fromEnvironment('GD_BUILD',defaultValue:3),online:true);
+    Health.install('admin',const int.fromEnvironment('GD_BUILD',defaultValue:5),online:true);
   runApp(const MaterialApp(home: Scaffold(body: Center(child: CircularProgressIndicator()))));
 
   try {
@@ -121,12 +122,34 @@ class StoreAdminApp extends ConsumerStatefulWidget {
   ConsumerState<StoreAdminApp> createState() => _StoreAdminAppState();
 }
 
-class _StoreAdminAppState extends ConsumerState<StoreAdminApp> {
+class _StoreAdminAppState extends ConsumerState<StoreAdminApp> with WidgetsBindingObserver {
+  StreamSubscription<User?>? _auth;
   
   @override
   void initState() {
     super.initState();
-    // Verify notification permissions or setup listeners if needed globally
+    WidgetsBinding.instance.addObserver(this);
+    _auth=FirebaseAuth.instance.authStateChanges().listen((user){
+      if(mounted) _refreshOrders(user);
+    });
+  }
+
+  void _refreshOrders(User? user) {
+    final tenant=ref.read(tenantProvider).asData?.value;
+    if(user==null){unawaited(OrderAlerts.watch(''));return;}
+    if(tenant!=null)unawaited(OrderAlerts.watch(tenant.isActive?tenant.id:'',null,true));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if(state==AppLifecycleState.resumed)_refreshOrders(FirebaseAuth.instance.currentUser);
+  }
+
+  @override
+  void dispose(){
+    WidgetsBinding.instance.removeObserver(this);
+    _auth?.cancel();
+    super.dispose();
   }
 
   @override

@@ -220,20 +220,20 @@ class DebtRepository {
     });
   }
 
-  Future<List<Map<String, dynamic>>> getCustomerTransactions(String customerId) async {
+  Future<List<Map<String, dynamic>>> getCustomerTransactions(String customerId, {required String tenantId}) async {
     if(offline!=null)return _history('customers',customerId);
     if(localTenant!=null){return LocalBooks(localTenant!).transactions('customers',customerId).first;}
     final isStoreUser = customerId.startsWith('user_');
     final collection = isStoreUser ? 'users' : 'customers';
     final docId = isStoreUser ? customerId.replaceFirst('user_', '') : customerId;
     
-    return await _restService.getCollection('$collection/$docId/transactions');
+    return await _restService.fetchTransferRows('$collection/$docId/transactions',tenantId);
   }
 
-  Future<List<Map<String, dynamic>>> getSupplierTransactions(String supplierId) async {
+  Future<List<Map<String, dynamic>>> getSupplierTransactions(String supplierId, {required String tenantId}) async {
     if(offline!=null)return _history('suppliers',supplierId);
     if(localTenant!=null){return LocalBooks(localTenant!).transactions('suppliers',supplierId).first;}
-    return await _restService.getCollection('suppliers/$supplierId/transactions');
+    return await _restService.fetchTransferRows('suppliers/$supplierId/transactions',tenantId);
   }
 }
 

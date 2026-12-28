@@ -2,12 +2,13 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../providers/tenant_provider.dart' show tenantIdProvider;
 import '../error/app_error.dart';
 
 import 'firebase_rest_auth_service.dart';
 
 final firestoreRestServiceProvider = Provider((ref) {
+  ref.watch(tenantIdProvider); // Replace the session cache even if Firebase UID is unchanged.
   final authState = ref.watch(authRestServiceProvider);
   return FirestoreRestService(
     projectId: 'my-store-b0723',
@@ -47,47 +48,56 @@ class FirestoreRestService {
 
   Future<Map<String, dynamic>?> getDocument(String path) async {
     final url = '$baseUrl/$path?key=$apiKey';
+    final epoch = _epoch;
     try {
-      if (authToken == null) return await _getFromCache(url);
+      if (authToken == null) return null;
       
       final response = await http.get(Uri.parse(url), headers: _headers);
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         final result = _fromFirestore(data);
-        await _saveToCache(url, result);
+        _remember(url, result, epoch);
         return result;
       }
-      // If unauthorized or error, try cache
-      final cached = await _getFromCache(url);
+      _checkAccess(response.statusCode);
+      if (response.statusCode == 404) {
+        _cache.remove(url);
+        return null;
+      }
+      if (response.statusCode < 500) throw ServerError();
+      final cached = _recall(url) as Map<String, dynamic>?;
       if (cached != null) return cached;
       throw ServerError('فشل الحصول على البيانات من الخادم (Status: ${response.statusCode})');
     } catch (e) {
-      debugPrint('REST ERROR: getDocument($path) -> $e');
-      final cached = await _getFromCache(url);
-      if (cached != null) return cached;
       if (e is AppError) rethrow;
+      debugPrint('REST ERROR: getDocument($path) -> $e');
+      final cached = _recall(url) as Map<String, dynamic>?;
+      if (cached != null) return cached;
       throw NetworkError();
     }
   }
 
   Future<List<Map<String, dynamic>>> getCollection(String path, {String? queryParams}) async {
     final url = '$baseUrl/$path?key=$apiKey${queryParams != null ? '&$queryParams' : ''}';
+    final epoch = _epoch;
     try {
-      if (authToken == null) return await _getCollectionFromCache(url);
+      if (authToken == null) return [];
 
       final response = await http.get(Uri.parse(url), headers: _headers);
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         final List documents = data['documents'] ?? [];
         final results = documents.map((doc) => _fromFirestore(doc)).toList();
-        await _saveCollectionToCache(url, results);
+        _remember(url, results, epoch);
         return results;
       }
-      // If error (like 401 or network), try cache
-      return await _getCollectionFromCache(url);
+      _checkAccess(response.statusCode);
+      if (response.statusCode < 500) throw ServerError();
+      return (_recall(url) as List? ?? []).cast<Map<String, dynamic>>();
     } catch (e) {
+      if (e is AppError) rethrow;
       debugPrint('REST ERROR: getCollection($path) -> $e');
-      return await _getCollectionFromCache(url);
+      return (_recall(url) as List? ?? []).cast<Map<String, dynamic>>();
     }
   }
 
@@ -95,15 +105,7 @@ class FirestoreRestService {
     final url = '$baseUrl/$path?key=$apiKey';
     final firestoreData = _toFirestore(data, path);
     
-    // Tenant settings must be acknowledged by the server before replacing its cached document.
-    final tenantSettings = path.startsWith('tenants/') && path.split('/').length == 2;
-    if (!tenantSettings) await _saveToCache(url, data);
-
-    if (authToken == null) {
-      if (tenantSettings || (path.startsWith('products/') || path.startsWith('categories/'))) throw NetworkError();
-      debugPrint('OFFLINE MODE: Document saved to cache only: $path');
-      return;
-    }
+    if (authToken == null) throw NetworkError();
 
     try {
       String requestUrl = url;
@@ -120,15 +122,16 @@ class FirestoreRestService {
           ? await http.patch(Uri.parse(requestUrl), body: json.encode(firestoreData), headers: _headers)
           : await http.post(Uri.parse('$baseUrl/${path.substring(0,path.lastIndexOf('/'))}?key=$apiKey&documentId=${Uri.encodeQueryComponent(path.split('/').last)}'), body: json.encode(firestoreData), headers: _headers);
 
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        throw PermissionError();
-      } else if (response.statusCode != 200 && response.statusCode != 201) {
+      _checkAccess(response.statusCode);
+      if (response.statusCode != 200 && response.statusCode != 201) {
         debugPrint('REST ERROR: setDocument failed ${response.statusCode}: ${response.body}');
         throw ServerError('فشل حفظ البيانات (Status: ${response.statusCode})');
       } else {
+        _cache.clear();
+        _epoch++;
         final savedData = json.decode(response.body);
         final parsed = _fromFirestore(savedData);
-        await _saveToCache(url, parsed);
+        _remember(url, parsed, _epoch);
       }
     } catch (e) {
       debugPrint('REST ERROR: setDocument($path) -> $e');
@@ -138,20 +141,17 @@ class FirestoreRestService {
   }
 
   Future<void> deleteDocument(String path) async {
-    final requireAck = const {'products', 'categories', 'staff', 'roles'}.contains(path.split('/').first);
-    if (authToken == null) {
-      if (requireAck) throw NetworkError();
-      return;
-    }
+    if (authToken == null) throw NetworkError();
     try {
       final response = await http.delete(Uri.parse('$baseUrl/$path?key=$apiKey'), headers: _headers);
-      if (![200,204,404].contains(response.statusCode)) {
-        if(requireAck) throw NetworkError();
-        debugPrint('REST ERROR: deleteDocument failed ${response.statusCode}: ${response.body}');
-      }
-    } catch (e) {
-      debugPrint('REST ERROR: deleteDocument($path) -> $e');
-      if(requireAck) rethrow;
+      _checkAccess(response.statusCode);
+      if (![200,204,404].contains(response.statusCode)) throw ServerError();
+      _cache.clear();
+      _epoch++;
+    } on AppError {
+      rethrow;
+    } catch (_) {
+      throw NetworkError();
     }
   }
 
@@ -165,6 +165,7 @@ class FirestoreRestService {
       'from':[{'collectionId':collection.split('/').last}],
       'where':{'fieldFilter':{'field':{'fieldPath':'tenantId'},'op':'EQUAL','value':{'stringValue':tenant}}}
     }})).timeout(const Duration(seconds:60));
+    _checkAccess(response.statusCode);
     if(response.statusCode!=200)throw StateError('تعذّر التأكد من سجلات $collection');
     return [for(final row in jsonDecode(utf8.decode(response.bodyBytes)) as List)
       if(row['document']!=null)_fromFirestore(row['document'])];
@@ -178,11 +179,11 @@ class FirestoreRestService {
         ...structuredQuery,
       }
     };
-    // Use a hash of the body for the cache key to distinguish different reports
-    final cacheKey = 'runQuery_$collectionId' + json.encode(structuredQuery).hashCode.toString();
+    final cacheKey = jsonEncode(body);
 
+    final epoch = _epoch;
     try {
-      if (authToken == null) return await _getCollectionFromCache(cacheKey);
+      if (authToken == null) return [];
       
       final response = await http.post(Uri.parse(url), body: json.encode(body), headers: _headers);
       if (response.statusCode == 200) {
@@ -192,43 +193,43 @@ class FirestoreRestService {
             .map((item) => _fromFirestore(item['document']))
             .toList();
         
-        await _saveCollectionToCache(cacheKey, results);
+        _remember(cacheKey, results, epoch);
         return results;
       }
-      return await _getCollectionFromCache(cacheKey);
+      _checkAccess(response.statusCode);
+      if (response.statusCode < 500) throw ServerError();
+      return (_recall(cacheKey) as List? ?? []).cast<Map<String, dynamic>>();
     } catch (e) {
+      if (e is AppError) rethrow;
       debugPrint('REST ERROR: runQuery -> $e');
-      return await _getCollectionFromCache(cacheKey);
+      return (_recall(cacheKey) as List? ?? []).cast<Map<String, dynamic>>();
     }
   }
 
-  // --- Local Caching Helpers ---
+  // Cloud fallback is short-lived and limited to this tenant and auth session.
+  // Never read legacy cache_* preferences shared across users.
+  final _cache = <String, (DateTime, String)>{};
 
-  Future<void> _saveToCache(String key, Map<String, dynamic> data) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('cache_$key', json.encode(data));
-  }
+  int _epoch = 0;
 
-  Future<Map<String, dynamic>?> _getFromCache(String key) async {
-    final prefs = await SharedPreferences.getInstance();
-    final cached = prefs.getString('cache_$key');
-    if (cached != null) return json.decode(cached);
-    return null;
-  }
-
-  Future<void> _saveCollectionToCache(String key, List<Map<String, dynamic>> data) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('cache_coll_$key', json.encode(data));
-  }
-
-  Future<List<Map<String, dynamic>>> _getCollectionFromCache(String key) async {
-    final prefs = await SharedPreferences.getInstance();
-    final cached = prefs.getString('cache_coll_$key');
-    if (cached != null) {
-      final List decoded = json.decode(cached);
-      return decoded.cast<Map<String, dynamic>>();
+  void _checkAccess(int status) {
+    if (status == 401 || status == 403) {
+      _cache.clear();
+      _epoch++;
+      throw PermissionError();
     }
-    return [];
+  }
+
+  void _remember(String key, Object value, int epoch) {
+    if (epoch != _epoch) return;
+    if (_cache.length >= 64) _cache.remove(_cache.keys.first);
+    _cache[key] = (DateTime.now().add(const Duration(minutes: 5)), jsonEncode(value));
+  }
+
+  dynamic _recall(String key) {
+    final entry = _cache[key];
+    if (entry == null || !entry.$1.isAfter(DateTime.now())) return null;
+    return jsonDecode(entry.$2);
   }
 
   // --- Data Mapping Utilities ---

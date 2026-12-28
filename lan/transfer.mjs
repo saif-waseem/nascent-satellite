@@ -9,7 +9,7 @@ import {isDeepStrictEqual} from 'node:util';
 export function transfer(store,module,records){
   if(!['pos','cars'].includes(module))throw Error('module');
   const db=store.db;
-  const allowed=module==='cars'?['contracts']:['sales','purchases','customers','suppliers','expenses','categories','products','staff','roles','debts','settings','shifts'];
+  const allowed=module==='cars'?['contracts']:['sales','purchases','customers','suppliers','expenses','categories','products','staff','roles','attendance','debts','settings','shifts'];
   metadata(db);
   db.exec('BEGIN IMMEDIATE');
   try{
@@ -24,6 +24,7 @@ export function transfer(store,module,records){
         ids.add(key);
         const prior=db.prepare('SELECT body FROM documents WHERE collection=? AND id=?').get(collection,id);
         if(prior && !isDeepStrictEqual(JSON.parse(prior.body),body))throw Error('Conflicting record '+id);
+        if(collection==='attendance')store.validateAttendance(id,body,null,true);
         if(!prior)put.run(collection,id,JSON.stringify(body));
         const n=Number(collection==='sales'?body.receiptNumber:collection==='contracts'?body.contractNumber:0);
         if(Number.isSafeInteger(n)&&n>0)db.prepare('INSERT INTO sequences VALUES(?,?) ON CONFLICT(collection) DO UPDATE SET number=max(number,excluded.number)').run(collection,n);

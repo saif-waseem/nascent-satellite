@@ -66,6 +66,24 @@ test('two independent TLS clients, one remaining item, ACK retry, restart and te
   ]},url)).status,200);
   const commands=[0,1].map(n=>({tenant:'test',id:'invoice'+n,sale:{id:'sale'+n,tenantId:'test',items:[{productId:'book',quantity:1}]}}));
   const tokens=[p.token,token2];
+  const punches = [0,1].map(i=>({
+    tenant:'test',id:'clock-'+i,writes:[{collection:'attendance',id:'rec-'+i,base:0,
+      body:{id:'rec-'+i,tenantId:'test',staffId:'s',staffName:'worker',checkIn:'2026-12-27T08:30:00Z',checkOut:null}}]
+  }));
+  const clocks = await Promise.all(punches.map((cmd,i)=>request(tokens[i],cmd)));
+  assert.deepEqual(clocks.map(r=>r.status).sort(),[200,409]);
+  const first=clocks.findIndex(r=>r.status===200);
+  const open=clocks[first].rows[0];
+  assert.deepEqual((await request(tokens[first],punches[first])).rows,[open]);
+  const close=(changes,key)=>({tenant:'test',id:key,writes:[{collection:'attendance',id:open.id,base:open.revision,
+    body:{...open.body,checkOut:'2026-12-27T11:10:00Z',...changes}}]});
+  assert.equal((await request(token2,close({staffId:'x'},'bad-person'))).status,409);
+  assert.equal((await request(token2,close({checkOut:'2026-12-27T06:00:00Z'},'bad-time'))).status,409);
+  assert.equal((await request(tokens[1-first],close({},'end'))).status,200);
+  assert.equal((await request(tokens[first],close({},'end-again'))).status,409);
+  const times=(await request(p.token,null,'/v1/changes?after=0')).rows.filter(r=>r.collection==='attendance');
+  assert.equal(times.length,1);
+  assert.equal(times[0].body.checkOut,'2026-12-27T11:10:00Z');
   const results=await Promise.all(commands.map((c,i)=>request(tokens[i],c)));
   assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
   const winner=results.findIndex(r=>r.status===200);

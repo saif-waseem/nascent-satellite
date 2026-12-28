@@ -14,6 +14,10 @@ test('verified monthly primary backup, offline retry and isolated restore to an 
     for(const s of [store,replacement])metadata(s.db);
     const add=(collection,id)=>store.commit({id,writes:[{collection,id,base:0,body:{id,tenantId:'test'}}]});
     add('customers','first');add('contracts','contract');
+    store.commit({id:'clock',writes:[
+      {collection:'staff',id:'worker',base:0,body:{id:'worker',tenantId:'test'}},
+      {collection:'attendance',id:'time',base:0,body:{id:'time',tenantId:'test',staffId:'worker',staffName:'employee',checkIn:'2026-12-27T08:30:00Z',checkOut:null}}
+    ]});
     const key=randomBytes(32),now=new Date(status(store.db,'pos').due);
     let saved,puts=0;
     const cloud={async put(id,bytes){saved=bytes;puts++},async get(){return saved;}};
@@ -33,10 +37,14 @@ test('verified monthly primary backup, offline retry and isolated restore to an 
     restore(store,'pos',key,saved,safety);
     assert.notEqual(status(store.db,'pos').generation,previous);
     const ids=s=>s.db.prepare('SELECT id FROM documents ORDER BY id').all().map(r=>r.id);
-    assert.deepEqual(ids(store),['contract','first']);
+    assert.deepEqual(ids(store),['contract','first','time','worker']);
     restore(replacement,'pos',key,saved,join(root,'safety-new'));
-    assert.deepEqual(ids(replacement),['first']);
+    assert.deepEqual(ids(replacement),['first','time','worker']);
+    const open=replacement.changes(0).find(r=>r.collection==='attendance');
+    assert.equal(open.body.staffId,'worker');
+    assert.equal(open.body.checkOut,null);
+    replacement.commit({id:'end',writes:[{collection:'attendance',id:'time',base:open.revision,body:{...open.body,checkOut:'2026-12-27T12:30:00Z'}}]});
     restore(store,'pos',key,readFileSync(safety),join(root,'safety-again'));
-    assert.deepEqual(ids(store),['contract','first','second']);
+    assert.deepEqual(ids(store),['contract','first','second','time','worker']);
   }finally{store.db.close();replacement.db.close();rmSync(root,{recursive:true,force:true});}
 });

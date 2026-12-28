@@ -1,9 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 
 export class Conflict extends Error {}
 const fail = message => { throw new Conflict(message); };
-const collections = new Set(['products','categories','customers','suppliers','expenses','contracts','sales','settings','purchases','debts','shifts','staff','roles']);
+const collections = new Set(['products','categories','customers','suppliers','expenses','contracts','sales','settings','purchases','debts','shifts','staff','roles','attendance']);
 function validId(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 256;
 }
@@ -24,6 +25,33 @@ export class LanStore {
       throw Error('This database belongs to another shop');
     }
     this.tenant = tenant;
+  }
+  // Called inside the same BEGIN IMMEDIATE transaction as the write or import.
+  validateAttendance(id, body, previous, importing = false) {
+    if (!body || !validId(body.staffId) || typeof body.staffName !== 'string' ||
+        typeof body.checkIn !== 'string' || !Number.isFinite(Date.parse(body.checkIn)) ||
+        (body.checkOut != null && (typeof body.checkOut !== 'string' ||
+          !(Date.parse(body.checkOut) >= Date.parse(body.checkIn))))) {
+      fail('سجل دوام غير صالح');
+    }
+    if (!importing) {
+      if (previous) {
+        // A live record can be closed once. Its original employee, times and notes are immutable.
+        if (previous.checkOut != null || body.checkOut == null ||
+            !isDeepStrictEqual({...previous,checkOut:body.checkOut},body)) {
+          fail('تغيّر سجل الحضور. حدّث القائمة');
+        }
+      } else {
+        const employee = this.db.prepare("SELECT body FROM documents WHERE collection='staff' AND id=?").get(body.staffId);
+        const person = employee?.body && JSON.parse(employee.body);
+        if (!person || person.tenantId !== this.tenant || person.isActive === false || body.checkOut != null) {
+          fail('لا يمكن تسجيل الحضور لهذا الموظف');
+        }
+      }
+    }
+    if (body.checkOut == null && this.db.prepare(
+      "SELECT 1 FROM documents WHERE collection='attendance' AND body IS NOT NULL AND id<>? AND json_extract(body,'$.staffId')=? AND json_extract(body,'$.checkOut') IS NULL"
+    ).get(id,body.staffId)) fail('يوجد حضور مفتوح لهذا الموظف');
   }
   changes(after) {
     if (!Number.isSafeInteger(after) || after < 0) fail('Invalid revision');
@@ -117,6 +145,7 @@ export class LanStore {
         const current = this.db.prepare('SELECT revision,body FROM documents WHERE collection=? AND id=?').get(w.collection,w.id);
         if ((current?.revision ?? 0) !== w.base) fail('تغير السجل على الجهاز الرئيسي. راجع المسودة.');
         let body = w.body;
+        if (w.collection === 'attendance') this.validateAttendance(w.id, body, current?.body && JSON.parse(current.body));
         if (body !== null) {
           if (typeof body !== 'object' || Array.isArray(body) || body.tenantId !== this.tenant || body.id !== w.id) fail('Record identity mismatch');
           body = {...body};

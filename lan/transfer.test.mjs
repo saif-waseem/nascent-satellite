@@ -18,3 +18,15 @@ test('tier import is repeatable and never replays a sale or payment',t=>{
  assert.equal(s.commit({id:'new',writes:[{...row('contracts','e',{}),base:0}]})[0].body.contractNumber,'25');
  assert.deepEqual(transfer(s,'pos'),first);
 });
+test('attendance transfers preserve history, reject double check-in and roll back the entire import',t=>{
+ const s=new LanStore(':memory:','test');t.after(()=>s.db.close());
+ const record=(id,end=null)=>({collection:'attendance',id,body:{
+   id,tenantId:'test',staffId:'worker',staffName:'test',checkIn:'2026-12-27T08:30:00Z',checkOut:end
+ }});
+ const rows=[record('a','2026-12-27T13:00:00Z'),record('b')];
+ assert.deepEqual(transfer(s,'pos',rows),rows);
+ assert.deepEqual(transfer(s,'pos',rows),rows);
+ assert.throws(()=>transfer(s,'pos',[...rows,record('c','2026-12-27T14:00:00Z'),record('d')]));
+ assert.deepEqual(transfer(s,'pos'),rows);
+ assert.deepEqual(transfer(s,'cars'),[]);
+});

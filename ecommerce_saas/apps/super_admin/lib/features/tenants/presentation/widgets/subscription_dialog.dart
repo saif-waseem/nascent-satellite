@@ -180,7 +180,7 @@ class SubscriptionDialog extends HookConsumerWidget {
       }
     }
 
-    Future<void> reviewTransfer({bool cancel = false}) async {
+    Future<void> reviewTransfer({bool cancel = false, bool waive = false}) async {
       if (busy.value || store) return;
       final shown = published.value;
       if (shown == null) return;
@@ -188,6 +188,18 @@ class SubscriptionDialog extends HookConsumerWidget {
       info('');
       try {
         final service = ref.read(superAdminFirestoreServiceProvider);
+        if (waive) {
+          final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+            scrollable:true,
+            title:const Text('المتابعة بجهاز واحد؟'),
+            content:Text('المتجر: ${tenant.name}\nأوقف العمل على جميع الأجهزة. أي بيانات موجودة فقط على جهاز غائب لن تُنقل. تأكد أن الجهاز المتاح يحتوي على البيانات المطلوبة قبل اعتماد النقل.'),
+            actions:[
+              TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('رجوع')),
+              FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('تأكيد تجاوز الانتظار')),
+            ],
+          ));
+          if(yes!=true||!context.mounted)return;
+        }
         if (cancel) {
           final yes = await showDialog<bool>(
             context:context, builder:(ctx)=>AlertDialog(
@@ -201,13 +213,13 @@ class SubscriptionDialog extends HookConsumerWidget {
             ));
           if (yes != true || !context.mounted) return;
         }
-        final state = cancel
+        final state = waive ? await service.gateway!.waiveWaiting(tenant.id,m,shown) : cancel
             ? await service.gateway!.cancelTransfer(tenant.id,m,shown)
             : await statusFor(m);
         if (!context.mounted) return;
         published.value = state;
         if (state['pending'] == true) {
-          info('ما زال النقل بانتظار أجهزة المحل. راجع شاشة النقل في التطبيق على كل جهاز.');
+          info(state['waived']==true ? 'أكمل من الجهاز الذي يحوي البيانات.' : state['remaining']==0 ? 'تم الفحص. تابع المعاينة على الجهاز الرئيسي.' : 'راجع شاشة النقل على الأجهزة المتاحة.');
           return;
         }
         await service.reconcileTransfer(tenant.id,m);
@@ -628,7 +640,14 @@ class SubscriptionDialog extends HookConsumerWidget {
                                     subtitle:Text(d['ready']==true?'تم الفحص':'بانتظار الفحص'),
                                   ),
                               const SizedBox(height:8),
+                              if(remote['waived']==true)
+                                const Text('تم تجاوز انتظار باقي الأجهزة. حدّث الحالة على الجهاز الذي يحمل البيانات، ثم افحصه وراجع الأرصدة قبل النقل.')
+                              else ...[
+                              if(remote['claimed']!=true && remote['remaining']!=0)
+                                OutlinedButton(onPressed:()=>reviewTransfer(waive:true),
+                                  child:const Text('المتابعة دون انتظار باقي الأجهزة')),
                               Text('افتح ${pos ? "الكاشير" : "عقود السيارات"} على كل جهاز مفعّل وأكّد جاهزيته. راجع العدد المتبقي في شاشة النقل، ثم أكمل المعاينة والنقل من الجهاز الرئيسي.'),
+                              ],
                               const SizedBox(height:8),
                               if(remote['claimed']==true) const Text('بدأت المعاينة. أكمل النقل على الجهاز المحدد.') else const Text('لن يتغيّر الاشتراك قبل إتمام النقل. إذا أردت تغيير الوجهة أو عدد الأجهزة، ألغِ طلب النقل أولاً بعد التأكد من توقف النسخ.'),
                               const SizedBox(height:12),

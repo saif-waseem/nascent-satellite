@@ -31,6 +31,10 @@ class Plans extends LicenseGateway {
   @override
   Future<PlanStatus> manage(String id, String module, PlanStatus input) async {
     actions.add(input);
+    if (input['op'] == 'waive') {
+      state['waived'] = true;
+      return {...state};
+    }
     if (input['op'] == 'begin') {
       state.addAll({
         'pending': true,
@@ -135,6 +139,19 @@ void main() {
       expect(find.text('حفظ الباقة والأجهزة'), findsNothing);
       expect(find.textContaining('نشر بيانات Firebase'), findsNothing);
       await tap('تحديث حالة النقل');
+      await tap('المتابعة دون انتظار باقي الأجهزة');
+      await tap('رجوع');
+      expect(api.actions, isEmpty);
+      await tap('المتابعة دون انتظار باقي الأجهزة');
+      await tap('تأكيد تجاوز الانتظار');
+      expect(api.actions.single, {
+        'op': 'waive',
+        'id': 'job1',
+        'confirmed': true,
+      });
+      expect(find.textContaining('تم تجاوز انتظار'), findsOneWidget);
+      expect(find.text('المتابعة دون انتظار باقي الأجهزة'), findsNothing);
+      api.actions.clear();
       await tap('إلغاء طلب النقل');
       await tap('رجوع');
       expect(api.actions, isEmpty);

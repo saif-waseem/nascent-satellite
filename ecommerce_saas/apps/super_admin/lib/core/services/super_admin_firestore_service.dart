@@ -44,6 +44,23 @@ class LicenseGateway {
     return manage(shop, module, {'op': 'begin', 'target': target, 'capacity': limit});
   }
 
+  Future<PlanStatus> waiveWaiting(String shop,String module,PlanStatus shown) async {
+    final id=shown['id'];
+    if (shown['pending']!=true || id is! String || id.isEmpty || shown['claimed']==true) {
+      throw StateError('حدّث حالة الطلب قبل المتابعة');
+    }
+    try {
+      await manage(shop,module,{'op':'waive','id':id,'confirmed':true});
+    } catch (_) {
+      // A lost acknowledgement is checked below, never resubmitted.
+    }
+    final check=await status(shop,module);
+    if(check['pending']!=true || check['id']!=id || check['waived']!=true) {
+      throw StateError('تعذّر تأكيد تجاوز الانتظار. حدّث حالة الطلب.');
+    }
+    return check;
+  }
+
   // Cancel only the exact request shown in the confirmation. Do not replace a
   // newer request or re-issue begin when its response may have been lost.
   Future<PlanStatus> cancelTransfer(String shop, String module, PlanStatus shown) async {

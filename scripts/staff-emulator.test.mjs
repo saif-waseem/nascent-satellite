@@ -1,3 +1,4 @@
+import { fixture } from './attendance-pg.test.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -33,7 +34,7 @@ test('staff rules and trusted service on the local Firestore emulator',async t=>
  await t.test('direct access denied even to a signed-in Firebase client',async()=>{
   for(const ctx of [env.unauthenticatedContext(),env.authenticatedContext('test-device')]){
     const store=ctx.firestore();
-    for(const table of ['staff','roles','pos_manager_setup']){
+    for(const table of ['staff','roles','attendance','pos_manager_setup']){
       const ref=doc(store,table,'fixture');
       await assertFails(getDoc(ref));
       await assertFails(getDocs(collection(store,table)));
@@ -95,6 +96,44 @@ test('staff rules and trusted service on the local Firestore emulator',async t=>
    job={pending:true,source:'D',target:'B',selected:true,remaining:0};
    assert.equal((await post(save)).status,403);
    assert.equal((await post(list)).status,200);
+ });
+ await t.test('D migrates a prior record once and retries a failed mirror from PostgreSQL',async()=>{
+   tier='D';job={pending:false};
+   const {db:pg,call}=await fixture();
+   const old=svc.rpc,send=svc.request;
+   let down=false;
+   svc.rpc=async(name,args)=>name==='gd_pos_attendance'?call(args.p_input):old(name,args);
+   svc.request=async(path,...rest)=>{
+     if(down&&path.endsWith(':commit'))throw Error('offline');
+     return send(path,...rest);
+   };
+   const fields=o=>Object.fromEntries(Object.entries(o).map(([k,v])=>[k,{stringValue:v}]));
+   try{
+     const legacy={tenantId:tenant,staffId:'x',staffName:'legacy',checkIn:'2026-01-01T09:15:00Z',checkOut:'2026-01-01T10:15:00Z'};
+     assert.ok((await request(db+'/attendance/past','PATCH',{fields:fields(legacy)})).ok);
+     assert.ok((await request(db+'/staff/clock-person','PATCH',{fields:fields({name:'clock',tenantId:tenant})})).ok);
+     const q={table:'attendance',op:'list'};
+     const initial=await post(q);
+     assert.equal(initial.rows.length,1);
+     assert.equal(initial.rows[0].id,'past');
+     assert.equal((await post({...q,op:'seed'})).status,403);
+     const row={tenantId:tenant,id:'new',staffId:'clock-person',checkIn:'2026-01-02T09:00:00Z'};
+     down=true;
+     assert.equal((await post({...q,op:'replay',row})).status,403);
+     assert.equal((await post({...q,op:'checkIn',row})).status,200);
+     assert.equal((await call({op:'list'})).backup.length,1);
+     down=false;
+     const second=await post({...q,since:initial.revision});
+     assert.equal(second.rows.length,1);
+     assert.equal(second.rows[0].staffName,'clock');
+     assert.equal((await call({op:'list'})).backup.length,0);
+     const checkOut='2026-01-02T10:00:00Z';
+     assert.equal((await post({...q,op:'checkOut',row:{...row,checkOut}})).status,200);
+     assert.equal((await (await request(db+'/attendance/new')).json()).fields.checkOut.stringValue,checkOut);
+     tier='A';
+     assert.equal((await post(q)).status,403);
+     assert.equal((await post({...q,op:'checkIn',row})).status,403);
+   }finally{svc.rpc=old;svc.request=send;await pg.close();}
  });
  await t.test('transfer into D only from selected device, no overwrite',async()=>{
    tier='B';job={pending:true,source:'B',target:'D',selected:false,remaining:0};

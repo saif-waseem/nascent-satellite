@@ -108,7 +108,7 @@ service cloud.firestore {
     }
 
     match /attendance/{attendanceId} {
-      allow read, write: if isTenantUser();
+      allow read, write: if false;
     }
 
     match /coupons/{couponId} {

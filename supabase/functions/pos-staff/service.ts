@@ -195,6 +195,106 @@ export async function handleStaff(
       return json(200, { id });
     }
     if (!cloud && !importing) return deny();
+    if (d.table === "attendance") {
+      const op = d.op;
+      if (!["list", "checkIn", "checkOut", "import"].includes(op)) {
+        return deny();
+      }
+      if (
+        op === "import" ? !importing : op !== "list" && (!cloud || job.pending)
+      ) return deny();
+      const run = (input: Row) =>
+        svc.rpc("gd_pos_attendance", {
+          p_tenant: shop,
+          p_device_hash: device.p_device_hash,
+          p_input: input,
+        });
+      const payload: Row = { op };
+      if (op === "list") {
+        if (Number.isSafeInteger(d.since) && d.since >= 0) {
+          payload.since = d.since;
+        }
+      } else {
+        const r = d.row;
+        if (
+          !r || !validId(r.id) || !validId(r.staffId) || r.tenantId !== shop
+        ) return deny();
+        if (op === "checkIn") {
+          if (r.checkOut != null) return deny();
+          const staffDoc = await read(svc.db + "/staff/" + r.staffId);
+          if (!staffDoc) return deny();
+          const person = unpack(staffDoc);
+          if (person.tenantId !== shop || person.isActive === false) {
+            return deny();
+          }
+          r.staffName = person.name;
+        }
+        if (
+          op !== "checkOut" &&
+          (!Number.isFinite(Date.parse(r.checkIn)) ||
+            typeof r.staffName !== "string")
+        ) return deny();
+        if (
+          (op === "checkOut" || r.checkOut != null) &&
+          !Number.isFinite(Date.parse(r.checkOut))
+        ) return deny();
+        payload.row = op === "checkOut"
+          ? { id: r.id, staffId: r.staffId, checkOut: r.checkOut }
+          : {
+            id: r.id,
+            tenantId: shop,
+            staffId: r.staffId,
+            staffName: r.staffName,
+            checkIn: r.checkIn,
+            checkOut: r.checkOut ?? null,
+            note: r.note ?? null,
+          };
+      }
+      let result = await run(payload);
+      if (result.seed === true) {
+        // Read the old store once on first access. A failed legacy read is not an empty store.
+        const rows = (await list("attendance")).map((r) => ({
+          ...r,
+          checkOut: r.checkOut ?? null,
+          note: r.note ?? null,
+        }));
+        const seed = await run({ op: "seed", rows });
+        if (seed.error) return json(409, { error: seed.error });
+        result = await run(payload);
+      }
+      if (result.error) {
+        return result.error === "denied"
+          ? deny()
+          : json(409, { error: result.error });
+      }
+      if (result.saved !== true) throw Error("Attendance unavailable");
+      // Only trusted DB rows can enter the backup path. Never overwrite another store's record.
+      for (const { body, revision } of result.backup ?? []) {
+        try {
+          if (!validId(body.id) || body.tenantId !== shop) {
+            throw Error("Invalid backup");
+          }
+          const name = svc.db + "/attendance/" + body.id;
+          const prev = await read(name);
+          if (prev && unpack(prev).tenantId !== shop) continue;
+          if (prev && unpack(prev).checkOut != null && body.checkOut == null) {
+            continue;
+          }
+          await commit([{
+            update: { name, fields: fields(body) },
+            currentDocument: prev
+              ? { updateTime: prev.updateTime }
+              : { exists: false },
+          }]);
+          await run({ op: "ack", id: body.id, revision });
+        } catch {
+          // Keep the durable pending flag and retry on the next read/write.
+          break;
+        }
+      }
+      delete result.backup;
+      return json(200, result);
+    }
     if (!["staff", "roles"].includes(d.table)) return deny();
     if (d.op === "list") return json(200, { rows: await list(d.table) });
     if (!validId(d.id)) return deny();

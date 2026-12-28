@@ -10,7 +10,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.work.*
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.FirebaseApp
-import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -56,7 +55,7 @@ class MainActivity : FlutterActivity() {
                             NotificationManagerCompat.from(this).cancel(713)
                             edit.clear().putString("last",call.argument<String>("last"))
                         }
-                        for(k in listOf("uid","appId","apiKey","projectId","publishable","bucket","sender")) edit.putString(k,call.argument<String>(k)!!)
+                        for(k in listOf("uid","projectId","publishable")) edit.putString(k,call.argument<String>(k)!!)
                         edit.apply()
                         val job = PeriodicWorkRequest.Builder(HealthWorker::class.java,15,TimeUnit.MINUTES)
                             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -108,10 +107,8 @@ class HealthWorker(private val ctx:Context, params: WorkerParameters):Worker(ctx
     private val prefs = ctx.store()
     private fun field(k:String) = requireNotNull(prefs.getString(k,null))
     private fun load():JSONArray {
-        val app = try { FirebaseApp.getInstance() } catch(_:IllegalStateException) {
-            FirebaseApp.initializeApp(ctx,FirebaseOptions.Builder().setApplicationId(field("appId"))
-                .setApiKey(field("apiKey")).setProjectId(field("projectId")).setStorageBucket(field("bucket")).setGcmSenderId(field("sender")).build())
-        }
+        val app = FirebaseApp.getInstance()
+        check(app.options.projectId == field("projectId"))
         val user = FirebaseAuth.getInstance(app).currentUser ?: error("session")
         check(user.uid == field("uid"))
         val token = Tasks.await(user.getIdToken(false),20,TimeUnit.SECONDS).token ?: error("auth")

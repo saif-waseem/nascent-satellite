@@ -1,7 +1,7 @@
 import 'package:gd_health/gd_health.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:firebase_core/firebase_core.dart';
+import 'package:gd_health/firebase_startup.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
@@ -34,9 +34,7 @@ class _SuperAdminAppState extends State<SuperAdminApp> {
 
   Future<void> _initializeFirebase() async {
     try {
-      await Firebase.initializeApp(
-        options: DefaultFirebaseOptions.currentPlatform,
-      );
+      await FirebaseStartup.shared.ensure(DefaultFirebaseOptions.currentPlatform);
       if (FirebaseAuth.instance.currentUser == null) {
         await FirebaseAuth.instance.signInAnonymously();
       }
@@ -46,7 +44,10 @@ class _SuperAdminAppState extends State<SuperAdminApp> {
     } catch (e) {
       debugPrint('Firebase init error: $e');
       if (mounted) {
-        setState(() => _error = e.toString());
+        Health.record('startup');
+        setState(() => _error = e is StateError
+            ? e.message
+            : 'تعذّر تشغيل خدمات التطبيق. تحقّق من الاتصال وحاول مرة أخرى.');
       }
     }
   }
@@ -66,7 +67,16 @@ class _SuperAdminAppState extends State<SuperAdminApp> {
                   const SizedBox(height: 16),
                   const Text('فشل تهيئة Firebase', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),
-                  Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey)),
+                  Text(_error!, textAlign: TextAlign.center),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    onPressed: () {
+                      if (_error == null) return;
+                      setState(() => _error = null);
+                      _initializeFirebase();
+                    },
+                    child: const Text('إعادة المحاولة'),
+                  ),
                 ],
               ),
             ),

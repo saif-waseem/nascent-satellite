@@ -30,11 +30,7 @@ class _HealthBellState extends State<HealthBell> {
         final options = Firebase.app().options;
         await bridge.invokeMethod('setup', {
           'uid': user.uid,
-          'appId': options.appId,
-          'apiKey': options.apiKey,
           'projectId': options.projectId,
-          'bucket': options.storageBucket,
-          'sender': options.messagingSenderId,
           'publishable': Health.key,
           'last': rows.isEmpty ? '' : rows.first['last_seen'],
         });

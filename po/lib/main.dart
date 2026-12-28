@@ -1,4 +1,5 @@
 import 'package:gd_health/gd_health.dart';
+import 'package:gd_health/firebase_startup.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -33,8 +34,8 @@ void startCashier({
 
     try {
       debugPrint('Initializing Firebase Core...');
-      await Firebase.initializeApp(
-        options: firebaseOptions ?? DefaultFirebaseOptions.currentPlatform,
+      await FirebaseStartup.shared.ensure(
+        firebaseOptions ?? DefaultFirebaseOptions.currentPlatform,
       ).timeout(const Duration(seconds: 15));
       debugPrint('Firebase Core Ready.');
     } catch (e) {

@@ -1,157 +1,182 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // --- Helper Functions ---
-    function isAuthenticated() {
+    function signed() {
       return request.auth != null;
     }
 
-    function isSuperAdmin() {
-      return isAuthenticated() && request.auth.token.superAdmin == true;
+    // Only trusted Firebase Admin provisioning can set a claim or an owner record.
+    function owner() {
+      return signed() && (request.auth.token.get('superAdmin', false) == true ||
+        (exists(/databases/$(database)/documents/gd_owners/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/gd_owners/$(request.auth.uid)).data.enabled == true));
     }
 
-    function isTenantUser() {
-      return isAuthenticated();
+    function validKey(key) {
+      return key is string && key.size() > 0 && !key.matches('.*[/].*');
     }
 
-    // --- Core Tenant Settings ---
-    match /tenants/{tenantId} {
-      // Allow unauthenticated reads so apps can verify activation codes during login/activation
-      allow read: if true;
-      allow write: if isSuperAdmin() || isAuthenticated();
+    function active(shop) {
+      return validKey(shop) && get(/databases/$(database)/documents/tenants/$(shop)).data.isActive == true;
     }
 
-    // --- Unified Root Collections ---
-    // All these collections use a 'tenantId' field for multi-tenancy.
-    
-    match /products/{productId} {
-      allow read: if true;
-      allow write: if isAuthenticated();
-      
-      match /reviews/{reviewId} {
-        allow read: if true;
-        allow write: if isAuthenticated();
+    function scope(shop, roles) {
+      let grant = get(/databases/$(database)/documents/gd_access/$(request.auth.uid)).data;
+      return grant.tenantId == shop && grant.role in roles && grant.enabled == true &&
+        grant.expiresAt is timestamp && grant.expiresAt > request.time && active(shop);
+    }
+
+    function member(shop, roles) {
+      return signed() && exists(/databases/$(database)/documents/gd_access/$(request.auth.uid)) &&
+        scope(shop, roles);
+    }
+
+    function validGrant() {
+      let data = request.resource.data;
+      return data.keys().hasOnly(['tenantId','role','enabled','expiresAt']) &&
+        data.role in ['admin','pos','cars'] && data.enabled is bool &&
+        data.expiresAt is timestamp && data.expiresAt > request.time && active(data.tenantId);
+    }
+
+    match /gd_access/{uid} {
+      allow read, delete: if owner();
+      allow create, update: if owner() && validGrant();
+    }
+
+    function unchangedShop() {
+      return request.resource.data.tenantId == resource.data.tenantId;
+    }
+
+    function changesOnly(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    match /tenants/{shop} {
+      allow read, write: if owner();
+      allow get: if member(shop, ['admin','pos','cars']);
+      allow update: if member(shop, ['admin']) && changesOnly([
+        'name','logoUrl','description','whatsappNumber','managerName','managerPhone',
+        'countryCode','currencyUnit','shippingCost','registrationPoints','purchasePointsPercent',
+        'pointsToCurrencyRatio','sharesRewardPoints','reviewRewardPoints',
+        'firstOrderDiscountEnabled','firstOrderDiscountPercent','firstOrderDiscountAmount',
+        'maxDailyReviewPoints','maxDailySharePoints','maxDailyPurchasePoints'
+      ]);
+
+      match /activation_logs/{id} {
+        allow read, write: if owner();
+      }
+      match /coupons/{id} {
+        allow read, delete: if member(shop,['admin']);
+        allow create, update: if member(shop,['admin']) &&
+          request.resource.data.get('tenantId',shop) == shop;
+      }
+      match /warehouses/{id} {
+        allow read, delete: if member(shop,['admin','pos']);
+        allow create, update: if member(shop,['admin','pos']) &&
+          request.resource.data.get('tenantId',shop) == shop;
+      }
+      match /car_contracts/{id} {
+        allow read, delete: if member(shop,['cars']) && resource.data.tenantId == shop;
+        allow create: if member(shop,['cars']) && request.resource.data.tenantId == shop;
+        allow update: if member(shop,['cars']) && resource.data.tenantId == shop && unchangedShop();
       }
     }
 
-    match /categories/{categoryId} {
-      allow read: if true;
-      allow write: if isTenantUser();
+    // An explicit allowlist is essential: this wildcard also matches system documents.
+    function business(table,shop) {
+      return (table in ['products','categories','customers','suppliers','purchase_invoices',
+          'shift_sessions','sales','sales_invoices','expenses','audit_logs'] &&
+          member(shop,['admin','pos'])) ||
+        (table in ['coupons','marketing_notifications','notifications','banners'] &&
+          member(shop,['admin'])) ||
+        (table == 'car_contracts' && member(shop,['cars']));
     }
+    match /{table}/{id} {
+      allow read: if business(table,resource.data.tenantId);
+      allow create: if business(table,request.resource.data.tenantId);
+      allow update: if table != 'audit_logs' && business(table,resource.data.tenantId) && unchangedShop();
+      allow delete: if table != 'audit_logs' && business(table,resource.data.tenantId);
 
-    match /orders/{orderId} {
-      allow read, write: if isAuthenticated();
-    }
-
-    match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && !request.resource.data.keys().hasAny(['identityUid','accountState','deleteAfter']);
-      allow update: if isAuthenticated()
-        && resource.data.get('accountState','') != 'pendingDeletion'
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['identityUid','accountState','deleteAfter'])
-        && (!resource.data.keys().hasAny(['identityUid']) ||
-            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['password','email','id','tenantId','phone']));
-      
-      match /daily_stats/{date} {
-        allow read, write: if isAuthenticated();
+      // Bind children to their own tenant AND the current parent, even after ID reuse.
+      match /{kind}/{child} {
+        function childAccess(shop) {
+          return ((table in ['customers','suppliers','users'] && kind == 'transactions') ||
+            (table == 'products' && kind == 'reviews')) &&
+            member(shop,['admin','pos']) &&
+            get(/databases/$(database)/documents/$(table)/$(id)).data.tenantId == shop;
+        }
+        allow read, delete: if childAccess(resource.data.tenantId);
+        allow create: if childAccess(request.resource.data.tenantId);
+        allow update: if childAccess(resource.data.tenantId) && unchangedShop();
       }
     }
 
-    match /customers/{customerId} {
-      allow read, write: if isTenantUser();
-      match /transactions/{transId} {
-        allow read, write: if isTenantUser();
+    // buyer-account is the only writer of identity links and lifecycle fields.
+    function linked(shop, key) {
+      let binding = get(/databases/$(database)/documents/buyer_identity/$(key)).data;
+      let profile = get(/databases/$(database)/documents/users/$(key)).data;
+      return binding.uid == request.auth.uid && binding.tenant == shop &&
+        profile.tenantId == shop && profile.identityUid == request.auth.uid &&
+        profile.get('accountState','') != 'pendingDeletion' && active(shop);
+    }
+
+    function buyer(shop,key) {
+      return signed() && validKey(key) && linked(shop,key);
+    }
+
+    match /users/{key} {
+      allow read: if owner() || member(resource.data.tenantId,['admin']) ||
+        (signed() && resource.data.identityUid == request.auth.uid && active(resource.data.tenantId));
+      allow update: if unchangedShop() && resource.data.get('accountState','') != 'pendingDeletion' &&
+        ((member(resource.data.tenantId,['admin']) &&
+          changesOnly(['totalSpent','loyaltyPoints','pendingPoints','purchaseCount'])) ||
+         (buyer(resource.data.tenantId,key) &&
+          changesOnly(['name','address','landmark','photoUrl','favorites','cart'])));
+      match /daily_stats/{day} {
+        function profileShop() {
+          return get(/databases/$(database)/documents/users/$(key)).data.tenantId;
+        }
+        allow read: if member(profileShop(),['admin']) || buyer(profileShop(),key);
+        allow write: if member(profileShop(),['admin']);
       }
     }
 
-    match /suppliers/{supplierId} {
-      allow read, write: if isTenantUser();
-      match /transactions/{transId} {
-        allow read, write: if isTenantUser();
+    match /orders/{id} {
+      function ownOrder(data) {
+        return buyer(data.tenantId,data.userId);
+      }
+      allow read: if member(resource.data.tenantId,['admin']) || ownOrder(resource.data);
+      allow create: if ownOrder(request.resource.data) &&
+        request.resource.data.status in ['active','pending'] &&
+        !request.resource.data.keys().hasAny(['gdOrderStatusAt']);
+      allow update: if unchangedShop() && request.resource.data.userId == resource.data.userId &&
+        (member(resource.data.tenantId,['admin']) ||
+          (ownOrder(resource.data) &&
+            (changesOnly(['isHiddenForUser']) ||
+             (resource.data.status == 'active' && changesOnly(['address','userPhone'])))));
+    }
+
+    // Only explicitly sanitized projections may be browsed by guests.
+    match /public_stores/{shop} {
+      allow get: if active(shop);
+      match /{section}/{id} {
+        allow read: if section in ['products','categories','banners','marketing_notifications'] && active(shop);
       }
     }
-
-    match /purchase_invoices/{invoiceId} {
-      allow read, write: if isTenantUser();
-    }
-
-    match /shift_sessions/{sessionId} {
-      allow read, write: if isTenantUser();
-    }
-
-    match /audit_logs/{logId} {
-      allow read, write: if isTenantUser();
-    }
-
-    match /sales/{saleId} {
-      allow read, write: if isTenantUser();
-    }
-
-    match /sales_invoices/{invoiceId} {
-      allow read, write: if isTenantUser();
-    }
-
-    match /expenses/{expenseId} {
-      allow read, write: if isTenantUser();
-    }
-
-    // Only the seat-checked pos-staff service may use these collections.
-    match /staff/{staffId} {
-      allow read, write: if false;
-    }
-    match /roles/{roleId} {
-      allow read, write: if false;
-    }
-    match /pos_manager_setup/{grantId} {
-      allow read, write: if false;
-    }
-
-    match /attendance/{attendanceId} {
-      allow read, write: if false;
-    }
-
-    match /coupons/{couponId} {
+    match /app_updates/{id} {
       allow read: if true;
-      allow write: if isTenantUser();
+      allow write: if owner();
     }
-
-    match /notifications/{notifId} {
-      allow read, write: if isTenantUser();
+    match /settings/{id} {
+      allow read, write: if owner();
     }
-
-    match /marketing_notifications/{notifId} {
-      allow read: if true;
-      allow write: if isTenantUser();
+    match /activation_logs/{id} {
+      allow read, create: if owner();
     }
-
-    match /app_updates/{appId} {
-      allow read: if true;
-      allow write: if isSuperAdmin();
+    match /system_config/{id} {
+      allow read: if owner();
     }
-
-    match /shared_carts/{shareId} {
-      allow read, create: if true;
-      allow update, delete: if isAuthenticated();
-    }
-
-    match /settings/{docId} {
-      allow read: if true;
-      allow write: if isSuperAdmin();
-    }
-
-    match /activation_logs/{logId} {
-      allow read: if isSuperAdmin();
-      allow create: if isAuthenticated();
-    }
-
-    match /system_config/{configId} {
-      allow read: if isAuthenticated();
-    }
-
-    // --- Cars App specific collections ---
-    match /car_contracts/{contractId} {
-      allow read, write: if isTenantUser();
-    }
+    // No client access to staff, roles, attendance, grants of ownership, buyer
+    // bindings, deletion archives, shared carts or any new unspecified path.
   }
 }

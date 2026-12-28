@@ -29,6 +29,17 @@ test('orders on the local emulator', async t => {
   const admin=env.authenticatedContext('demo-merchant').firestore();
   const buyer=env.authenticatedContext('demo-buyer').firestore();
   const other=env.authenticatedContext('demo-other').firestore();
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    await setDoc(doc(db,'gd_access','demo-merchant'),{tenantId:shop,role:'admin',enabled:true,
+      expiresAt:Timestamp.fromMillis(Date.now()+3600000)});
+    for(const [tenant,key,uid] of [[shop,user,'demo-buyer'],[shop,second,'demo-other'],
+      ['demo-other-shop','demo-other-shop_1','demo-other']]){
+      await setDoc(doc(db,'tenants',tenant),{isActive:true});
+      await setDoc(doc(db,'users',key),{tenantId:tenant,identityUid:uid});
+      await setDoc(doc(db,'buyer_identity',key),{tenant,uid});
+    }
+  });
   const place=(db,id,tenantId,userId)=>setDoc(doc(db,'orders',id),{
     tenantId,userId,status:'pending',[adminKey]:serverTimestamp()
   });

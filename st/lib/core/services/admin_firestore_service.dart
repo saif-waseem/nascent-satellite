@@ -183,7 +183,10 @@ class AdminFirestoreService {
     
     batch.update(orderRef, {
       if (order.status != newStatus) 'stockSyncPending': true,
-      if(order.userId.isNotEmpty && (order.status!=newStatus || order.tracking!=tracking)) OrderAlerts.field(order.tenantId,order.userId):FieldValue.serverTimestamp(),
+      if (order.userId.isNotEmpty && (order.status!=newStatus || order.tracking!=tracking)) ...{
+        'gdOrderStatusAt': FieldValue.serverTimestamp(),
+        OrderAlerts.field(order.tenantId,order.userId): FieldValue.serverTimestamp(),
+      },
       'status': newStatus.name,
       'tracking': tracking,
     });

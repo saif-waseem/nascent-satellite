@@ -58,6 +58,9 @@ void main() {
       final field = OrderAlerts.field('shop');
       final firstEvent = (await doc.get()).data()![field];
       expect(firstEvent, isNotNull);
+      final created = (await doc.get()).data()!['gdOrderCreatedAt'];
+      expect(created, isNotNull);
+      expect((await doc.get()).data()!['gdOrderStatusAt'], isNull);
       expect(
         (await doc.get()).data()!.containsKey(OrderAlerts.field('another')),
         false,
@@ -85,6 +88,7 @@ void main() {
         couponId: 'c',
       );
       expect(edit.applied, isTrue);
+      expect((await doc.get()).data()!['gdOrderCreatedAt'], created);
       await db.collection('orders').doc('stable-id').update({
         'status': 'completed',
       });

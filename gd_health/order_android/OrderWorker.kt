@@ -81,8 +81,11 @@ class OrderWorker(private val ctx:Context,params: WorkerParameters):Worker(ctx,p
             if(Build.VERSION.SDK_INT>=26 && manager.getNotificationChannel(CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE)return Result.success()
             val db=FirebaseFirestore.getInstance()
             val cursor=Timestamp(prefs.getLong("sec",0),prefs.getInt("nano",0))
-            val snapshot=Tasks.await(db.collection("orders").whereGreaterThan(field,cursor)
-                .orderBy(field,com.google.firebase.firestore.Query.Direction.DESCENDING)
+            val timestamp=if(admin)"gdOrderCreatedAt" else "gdOrderStatusAt"
+            val tenantOrders=db.collection("orders").whereEqualTo("tenantId",tenant)
+            val allowed=if(admin)tenantOrders else tenantOrders.whereEqualTo("userId",buyer)
+            val snapshot=Tasks.await(allowed.whereGreaterThan(timestamp,cursor)
+                .orderBy(timestamp,com.google.firebase.firestore.Query.Direction.DESCENDING)
                 .limit(20).get(Source.SERVER),25,TimeUnit.SECONDS)
             if(snapshot.isEmpty)return Result.success()
             val profile=Tasks.await(db.collection(if(admin)"tenants" else "users").document(if(admin)tenant else buyer)
@@ -93,7 +96,7 @@ class OrderWorker(private val ctx:Context,params: WorkerParameters):Worker(ctx,p
                 (profile.getString("identityUid")?.let{it!=uid}==true)))return Result.success()
             val rows=snapshot.documents.filter{it.getString("tenantId")==tenant &&
                 (if(admin)it.getBoolean("isHiddenForAdmin")!=true else it.getString("userId")==buyer && it.getBoolean("isHiddenForUser")!=true)}
-            val last=snapshot.documents.first().getTimestamp(field)?:return Result.success()
+            val last=snapshot.documents.first().getTimestamp(timestamp)?:return Result.success()
             if(rows.isNotEmpty()){
                 val first=rows.first()
                 val status=when(first.getString("status")?.lowercase()){

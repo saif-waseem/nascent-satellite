@@ -151,7 +151,10 @@ class FirestoreService {
         final saved = {...order.toJson(), if(old != null) ...{'tracking':old['tracking'] ?? order.tracking,'date':old['date'] ?? order.date.toIso8601String()}};
         final fields = <String,dynamic>{
           ...saved,
-          if(old==null) OrderAlerts.field(order.tenantId):FieldValue.serverTimestamp(),
+          if(old==null) ...{
+            'gdOrderCreatedAt':FieldValue.serverTimestamp(),
+            OrderAlerts.field(order.tenantId):FieldValue.serverTimestamp(),
+          },
           'checkoutAttempt':attempt,
           if(enabled) 'stockSyncEnabled':true,
           if(enabled) 'stockSyncPending':true,

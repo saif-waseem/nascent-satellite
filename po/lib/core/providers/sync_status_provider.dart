@@ -3,12 +3,12 @@ import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import '../services/local_db_service.dart';
 import '../services/firestore_rest_service.dart';
 import '../models/sync_queue_item.dart';
 import '../services/firebase_rest_auth_service.dart';
 import 'tenant_provider.dart';
+import '../../features/staff/data/attendance_repository.dart';
 
 enum SyncState { synced, syncing, offline, localOnly, error }
 
@@ -51,7 +51,7 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
 
   @override
   SyncStatus build() {
-    this.ref.onDispose(() {
+    ref.onDispose(() {
       _connectivitySub?.cancel();
       _queueSub?.cancel();
       _retry?.cancel();
@@ -145,12 +145,23 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
 
         final tenantId=ref.read(tenantProvider).value?.id;
         if(tenantId==null || !_canCloudSync)return;
-        final items = box.values.where((item){
+        final owned = box.values.where((item){
           final owner=item.data['tenantId'] ?? item.data['_queueTenant'];
-          return owner==tenantId || (owner==null && item.collectionPath=='tenants/'+tenantId);
+          return owner==tenantId || (owner==null && item.collectionPath=='tenants/$tenantId');
         }).toList()
           ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
+        // The protected clock endpoint is independent of the invoice backup.
+        final items=owned.where((i)=>!i.collectionPath.startsWith('attendance/')).toList();
+        if(items.length!=owned.length){
+          try{
+            await ref.read(attendanceRepositoryProvider).recover(tenantId,ref.read(sharedPreferencesProvider));
+          }catch(_){
+            if(!ref.mounted)return;
+            state=state.copyWith(syncState:SyncState.error);
+          }
+          if(!ref.mounted || !_canCloudSync || ref.read(tenantProvider).value?.id!=tenantId || items.isEmpty)return;
+        }
         for(final item in items) {
           if(!_canCloudSync || ref.read(tenantProvider).value?.id!=tenantId)return;
           if(item.data['_primaryDone']==true)continue;

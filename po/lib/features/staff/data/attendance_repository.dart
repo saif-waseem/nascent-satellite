@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../../core/models/sync_queue_item.dart';
 import 'package:gd_lan/device_seat.dart';
 import 'package:gd_lan/local_books.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -8,6 +11,8 @@ import 'package:uuid/uuid.dart';
 import '../../../core/providers/tenant_provider.dart';
 import '../../../core/services/local_db_service.dart';
 import '../../settings/data/staff_repository.dart' show StaffCall;
+
+part 'legacy_attendance.dart';
 
 typedef AttendanceRow = Map<String, dynamic>;
 typedef AttendanceRecords = List<AttendanceModel>;
@@ -47,6 +52,9 @@ class AttendanceRepository {
   final StaffCall call;
   final LocalBooks Function(String) books;
   final Stream<void> Function(String) events;
+  Future<void>? _recovering;
+  bool _needsReview = false;
+  bool get needsReview => _needsReview;
   final _writes = StreamController<void>.broadcast();
 
   AttendanceRepository(
@@ -354,9 +362,17 @@ final attendanceRepositoryProvider = Provider((ref) {
   return repo;
 });
 final attendanceFeedProvider = StreamProvider.autoDispose
-    .family<AttendanceRecords, String>(
-      (ref, shop) => ref.watch(attendanceRepositoryProvider).watch(shop),
-    );
+    .family<AttendanceRecords, String>((ref, shop) {
+      final repo = ref.watch(attendanceRepositoryProvider);
+      final prefs = ref.watch(sharedPreferencesProvider);
+      return repo
+          .recover(shop, prefs)
+          .catchError((Object _) {
+            repo._needsReview = true;
+          })
+          .asStream()
+          .asyncExpand((_) => repo.watch(shop));
+    });
 final dailyAttendanceProvider = FutureProvider.autoDispose
     .family<AttendanceRecords, ({String tenantId, DateTime date})>(
       (ref, args) async => AttendanceRepository.day(

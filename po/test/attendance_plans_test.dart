@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:pos_app/core/providers/tenant_provider.dart';
+import 'package:pos_app/core/models/sync_queue_item.dart';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gd_lan/local_books.dart';
@@ -59,8 +63,158 @@ class Primary extends Fake implements LocalBooks {
 }
 
 void main() {
+  test(
+    'A reconciles legacy queue once, with no resurrection from preferences',
+    () async {
+      final repo = AttendanceRepository(
+        plan('A'),
+        books: unexpected,
+        call: unexpected,
+        events: unexpected,
+      );
+      addTearDown(repo.dispose);
+      final prefs = await SharedPreferences.getInstance();
+      const key = 'active_attendance_record';
+      final snapshot = jsonEncode(entry.toJson());
+      await prefs.setString(key, snapshot);
+      final queue = Hive.box<SyncQueueItem>('sync_queue');
+      final end = start.add(const Duration(hours: 5));
+      await queue.addAll([
+        SyncQueueItem(
+          id: 'one',
+          collectionPath: 'attendance/one',
+          createdAt: start,
+          action: SyncAction.create,
+          data: entry.toJson(),
+        ),
+        SyncQueueItem(
+          id: 'one',
+          collectionPath: 'attendance/one',
+          createdAt: end,
+          action: SyncAction.update,
+          data: {
+            'id': 'one',
+            'checkOut': end.toIso8601String(),
+            '_queueTenant': 'shop',
+          },
+        ),
+        SyncQueueItem(
+          id: 'other',
+          collectionPath: 'attendance/other',
+          createdAt: start,
+          action: SyncAction.create,
+          data: entry.copyWith(id: 'other', tenantId: 'other').toJson(),
+        ),
+        SyncQueueItem(
+          id: 'unknown',
+          collectionPath: 'attendance/unknown',
+          createdAt: end,
+          action: SyncAction.update,
+          data: {'id': 'unknown', 'checkOut': end.toIso8601String()},
+        ),
+      ]);
+      await Future.wait([
+        repo.recover('shop', prefs),
+        repo.recover('shop', prefs),
+      ]);
+      expect(queue.length, 2);
+      expect(prefs.containsKey(key), isFalse);
+      await prefs.setString(key, snapshot);
+      await repo.recover('shop', prefs);
+      expect(
+        (await repo.getAttendanceHistory('shop', null)).single.checkOut,
+        end,
+      );
+      await prefs.setString(
+        key,
+        jsonEncode(entry.copyWith(id: 'next').toJson()),
+      );
+      await repo.recover('shop', prefs);
+      expect((await repo.getActiveAttendance('shop', 's'))!.id, 'next');
+    },
+  );
+  test(
+    'B preserves pending data while offline then confirms with original id',
+    () async {
+      final lan = Primary()..offline = true;
+      final repo = AttendanceRepository(
+        plan('B'),
+        books: (_) => lan,
+        call: unexpected,
+        events: unexpected,
+      );
+      addTearDown(repo.dispose);
+      final prefs = await SharedPreferences.getInstance();
+      final queue = Hive.box<SyncQueueItem>('sync_queue');
+      await queue.add(
+        SyncQueueItem(
+          id: 'one',
+          collectionPath: 'attendance/one',
+          createdAt: start,
+          action: SyncAction.create,
+          data: entry.toJson(),
+        ),
+      );
+      await expectLater(
+        repo.recover('shop', prefs),
+        throwsA(isA<SocketException>()),
+      );
+      expect(queue.length, 1);
+      lan.offline = false;
+      await repo.recover('shop', prefs);
+      expect(lan.row!['id'], 'one');
+      expect(queue.isEmpty, isTrue);
+    },
+  );
+  test(
+    'D confirms a lost receipt without re-posting, keeps an unmatched checkout',
+    () async {
+      final calls = <String>[];
+      final repo = AttendanceRepository(
+        plan('D'),
+        books: unexpected,
+        events: unexpected,
+        call: (shop, req) async {
+          calls.add(req['op']);
+          return {
+            'saved': true,
+            'rows': [entry.toJson()],
+          };
+        },
+      );
+      addTearDown(repo.dispose);
+      final prefs = await SharedPreferences.getInstance();
+      final queue = Hive.box<SyncQueueItem>('sync_queue');
+      await queue.addAll([
+        SyncQueueItem(
+          id: 'one',
+          collectionPath: 'attendance/one',
+          createdAt: start,
+          action: SyncAction.create,
+          data: entry.toJson(),
+        ),
+        SyncQueueItem(
+          id: 'missing',
+          collectionPath: 'attendance/missing',
+          createdAt: start,
+          action: SyncAction.update,
+          data: {
+            'id': 'missing',
+            'checkOut': start.toIso8601String(),
+            '_queueTenant': 'shop',
+          },
+        ),
+      ]);
+      await expectLater(repo.recover('shop', prefs), throwsStateError);
+      expect(queue.values.single.id, 'missing');
+      expect(calls, ['list']);
+    },
+  );
+
   setUpAll(() {
     Hive.registerAdapter(AttendanceModelAdapter());
+    Hive.registerAdapter(SyncActionAdapter());
+    Hive.registerAdapter(SyncQueueItemAdapter());
     Hive.registerAdapter(StaffMemberModelAdapter());
   });
   setUp(() async {
@@ -70,6 +224,8 @@ void main() {
       await Hive.close();
       await dir.delete(recursive: true);
     });
+    SharedPreferences.setMockInitialValues({});
+    await Hive.openBox<SyncQueueItem>('sync_queue');
     await Hive.openBox<AttendanceModel>('attendance');
     final staff = await Hive.openBox<StaffMemberModel>('staff');
     await staff.put(
@@ -138,7 +294,12 @@ void main() {
       events: unexpected,
     );
     final scope = ProviderContainer(
-      overrides: [attendanceRepositoryProvider.overrideWithValue(repo)],
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(
+          await SharedPreferences.getInstance(),
+        ),
+        attendanceRepositoryProvider.overrideWithValue(repo),
+      ],
     );
     addTearDown(() {
       scope.dispose();

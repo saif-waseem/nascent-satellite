@@ -6,6 +6,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_models/shared_models.dart';
 import 'package:http/http.dart' as http;
 import '../models/sync_queue_item.dart';
+import '../providers/tenant_provider.dart';
 import 'local_db_service.dart';
 import 'firebase_rest_auth_service.dart';
 import 'firestore_rest_service.dart';
@@ -30,6 +31,9 @@ class PosTransfer extends TransferData {
   };
   @override
   Future<void> checkPending() async {
+    if(ref.read(tenantProvider).asData?.value?.effectivePosTier=='A'){
+      await ref.read(attendanceRepositoryProvider).recover(tenant,ref.read(sharedPreferencesProvider));
+    }
     if (LocalDbService.getBox<SyncQueueItem>('sync_queue').values.any(
       (item) =>
           (item.data['tenantId'] ?? item.data['_queueTenant'] ?? tenant) ==

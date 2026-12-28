@@ -328,45 +328,69 @@ class AttendanceHistoryScreen extends ConsumerWidget {
           staffName != null ? 'سجل حضور: $staffName' : 'سجل الحضور العام',
         ),
       ),
-      body: historyAsync.when(
-        data: (history) => ListView.builder(
-          itemCount: history.length,
-          itemBuilder: (context, index) {
-            final record = history[index];
-            final checkInDate = record.checkIn.toLocal().toString().substring(
-              0,
-              10,
-            );
-            final checkInTime = record.checkIn.toLocal().toString().substring(
-              11,
-              16,
-            );
-            final checkOutTime = record.checkOut != null
-                ? record.checkOut!.toLocal().toString().substring(11, 16)
-                : '--:--';
-
-            return Card(
-              margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: ListTile(
-                title: Text(
-                  record.staffName,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text(
-                  'التاريخ: $checkInDate | الحضور: $checkInTime | الانصراف: $checkOutTime',
-                ),
-                leading: const Icon(Icons.event_note, color: Colors.blue),
+      body: Column(
+        children: [
+          if (historyAsync.hasValue &&
+              ref.watch(attendanceRepositoryProvider).needsReview)
+            ListTile(
+              leading: const Icon(Icons.warning_amber),
+              title: const Text(
+                'توجد عمليات دوام قديمة لم تُطابق بعد. المعروض هو السجل المؤكد فقط.',
               ),
-            );
-          },
-        ),
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(
-          child: TextButton(
-            onPressed: () => ref.invalidate(attendanceFeedProvider(tenantId)),
-            child: const Text('تعذرت قراءة سجل الدوام. أعد المحاولة'),
+              trailing: IconButton(
+                tooltip: 'إعادة المطابقة',
+                icon: const Icon(Icons.refresh),
+                onPressed: () =>
+                    ref.invalidate(attendanceFeedProvider(tenantId)),
+              ),
+            ),
+          Expanded(
+            child: historyAsync.when(
+              data: (history) => ListView.builder(
+                itemCount: history.length,
+                itemBuilder: (context, index) {
+                  final record = history[index];
+                  final checkInDate = record.checkIn
+                      .toLocal()
+                      .toString()
+                      .substring(0, 10);
+                  final checkInTime = record.checkIn
+                      .toLocal()
+                      .toString()
+                      .substring(11, 16);
+                  final checkOutTime = record.checkOut != null
+                      ? record.checkOut!.toLocal().toString().substring(11, 16)
+                      : '--:--';
+
+                  return Card(
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    child: ListTile(
+                      title: Text(
+                        record.staffName,
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      subtitle: Text(
+                        'التاريخ: $checkInDate | الحضور: $checkInTime | الانصراف: $checkOutTime',
+                      ),
+                      leading: const Icon(Icons.event_note, color: Colors.blue),
+                    ),
+                  );
+                },
+              ),
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (e, _) => Center(
+                child: TextButton(
+                  onPressed: () =>
+                      ref.invalidate(attendanceFeedProvider(tenantId)),
+                  child: const Text('تعذرت قراءة سجل الدوام. أعد المحاولة'),
+                ),
+              ),
+            ),
           ),
-        ),
+        ],
       ),
     );
   }

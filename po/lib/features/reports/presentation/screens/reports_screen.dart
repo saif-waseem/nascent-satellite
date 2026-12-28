@@ -9,6 +9,7 @@ import '../../../../core/providers/permissions_provider.dart';
 import '../../../settings/data/staff_repository.dart';
 import '../../data/audit_repository.dart';
 import '../../../staff/data/shift_repository.dart';
+import '../../../staff/presentation/screens/attendance_screen.dart';
 import '../widgets/financial_charts.dart';
 import 'treasury_dashboard_screen.dart';
 import 'package:shared_models/shared_models.dart';
@@ -24,6 +25,7 @@ class ReportsScreen extends HookConsumerWidget {
     final tenantId = ref.watch(tenantIdProvider);
     final currentStaff = ref.watch(currentStaffProvider);
     final canViewShifts = ref.hasPermission(PosPermission.viewShifts);
+    final canViewAttendance = currentStaff != null && currentStaff.tenantId == tenantId && canViewShifts && ref.hasPermission(PosPermission.viewReports);
     final canViewAudit = ref.hasPermission(PosPermission.viewAuditLogs);
     final isAdmin = currentStaff == null || currentStaff.roleName.toLowerCase() == 'admin' ||
         currentStaff.roleName.toLowerCase() == 'manager';
@@ -177,6 +179,21 @@ class ReportsScreen extends HookConsumerWidget {
                   loading: () => const LinearProgressIndicator(),
                   error: (_, __) => const SizedBox.shrink(),
                 ),
+                if (canViewAttendance)
+                  TextButton.icon(
+                    icon: const Icon(Icons.more_time_outlined),
+                    label: const Text('تقرير الحضور والانصراف'),
+                    onPressed: () {
+                      final id = selectedStaffId.value;
+                      final name = staffAsync.asData?.value.where((s) => s.id == id).firstOrNull?.name;
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => AttendanceHistoryScreen(
+                        staffId: id,
+                        staffName: name,
+                        periodStart: startDate.value,
+                        periodEnd: endDate.value,
+                      )));
+                    },
+                  ),
               ],
             ),
           ),

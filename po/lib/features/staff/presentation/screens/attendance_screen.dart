@@ -17,8 +17,11 @@ class AttendanceScreen extends ConsumerWidget {
     final staffAsync = ref.watch(staffListProvider(tenantId));
     final currentStaff = ref.watch(currentStaffProvider);
     final isManagerial =
-        currentStaff?.roleName.toLowerCase() == 'admin' ||
-        currentStaff?.roleName.toLowerCase() == 'manager';
+        currentStaff != null &&
+        currentStaff.tenantId == tenantId &&
+        ['admin', 'manager'].contains(currentStaff.roleName.toLowerCase()) &&
+        ref.hasPermission(PosPermission.viewReports) &&
+        ref.hasPermission(PosPermission.viewShifts);
 
     return Scaffold(
       appBar: AppBar(
@@ -304,16 +307,27 @@ class _StaffAttendanceCard extends ConsumerWidget {
 class AttendanceHistoryScreen extends ConsumerWidget {
   final String? staffId;
   final String? staffName;
-  const AttendanceHistoryScreen({super.key, this.staffId, this.staffName});
+  final DateTime? periodStart;
+  final DateTime? periodEnd;
+  const AttendanceHistoryScreen({
+    super.key,
+    this.staffId,
+    this.staffName,
+    this.periodStart,
+    this.periodEnd,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tenantId = ref.watch(tenantIdProvider);
     final employee = ref.watch(currentStaffProvider);
+    final report = periodStart != null && periodEnd != null;
+    final canReport =
+        ref.hasPermission(PosPermission.viewReports) &&
+        ref.hasPermission(PosPermission.viewShifts);
     if (employee == null ||
         employee.tenantId != tenantId ||
-        (employee.id != staffId &&
-            !['admin', 'manager'].contains(employee.roleName.toLowerCase()))) {
+        ((report || employee.id != staffId) && !canReport)) {
       return const Scaffold(
         body: Center(child: Text('لا تملك صلاحية عرض هذا السجل')),
       );
@@ -325,7 +339,11 @@ class AttendanceHistoryScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          staffName != null ? 'سجل حضور: $staffName' : 'سجل الحضور العام',
+          staffName != null
+              ? 'سجل حضور: $staffName'
+              : report
+              ? 'تقرير الحضور والانصراف'
+              : 'سجل الحضور العام',
         ),
       ),
       body: Column(
@@ -346,40 +364,90 @@ class AttendanceHistoryScreen extends ConsumerWidget {
             ),
           Expanded(
             child: historyAsync.when(
-              data: (history) => ListView.builder(
-                itemCount: history.length,
-                itemBuilder: (context, index) {
-                  final record = history[index];
-                  final checkInDate = record.checkIn
-                      .toLocal()
-                      .toString()
-                      .substring(0, 10);
-                  final checkInTime = record.checkIn
-                      .toLocal()
-                      .toString()
-                      .substring(11, 16);
-                  final checkOutTime = record.checkOut != null
-                      ? record.checkOut!.toLocal().toString().substring(11, 16)
-                      : '--:--';
+              data: (history) {
+                final records = report
+                    ? history.where((r) {
+                        final day = DateUtils.dateOnly(r.checkIn.toLocal());
+                        return !day.isBefore(
+                              DateUtils.dateOnly(periodStart!),
+                            ) &&
+                            !day.isAfter(DateUtils.dateOnly(periodEnd!));
+                      }).toList()
+                    : history;
+                final open = records.where((r) => r.checkOut == null).length;
+                final duration = records.fold(
+                  Duration.zero,
+                  (d, r) => r.checkOut == null
+                      ? d
+                      : d + r.checkOut!.difference(r.checkIn),
+                );
+                String date(DateTime time) =>
+                    time.toLocal().toString().substring(0, 10);
+                return ListView.builder(
+                  itemCount: records.length + 1,
+                  itemBuilder: (context, index) {
+                    if (index == 0) {
+                      return Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (report)
+                              Text(
+                                'حسب تاريخ الحضور من ${date(periodStart!)} إلى ${date(periodEnd!)}',
+                              ),
+                            if (records.isEmpty)
+                              const Text('لا توجد سجلات دوام لهذه الفترة')
+                            else ...[
+                              Text(
+                                'سجلات الحضور ${records.length} • المفتوحة $open',
+                              ),
+                              Text(
+                                'الدوام المكتمل ${duration.inHours} ساعة و${duration.inMinutes.remainder(60)} دقيقة',
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    }
+                    final record = records[index - 1];
+                    final checkInDate = record.checkIn
+                        .toLocal()
+                        .toString()
+                        .substring(0, 10);
+                    final checkInTime = record.checkIn
+                        .toLocal()
+                        .toString()
+                        .substring(11, 16);
+                    final checkOutTime = record.checkOut != null
+                        ? record.checkOut!.toLocal().toString().substring(
+                            date(record.checkOut!) == checkInDate ? 11 : 0,
+                            16,
+                          )
+                        : 'لم يُسجّل بعد';
 
-                  return Card(
-                    margin: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                    child: ListTile(
-                      title: Text(
-                        record.staffName,
-                        style: const TextStyle(fontWeight: FontWeight.bold),
+                    return Card(
+                      margin: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
                       ),
-                      subtitle: Text(
-                        'التاريخ: $checkInDate | الحضور: $checkInTime | الانصراف: $checkOutTime',
+                      child: ListTile(
+                        title: Text(
+                          record.staffName,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          'التاريخ: $checkInDate | الحضور: $checkInTime | الانصراف: $checkOutTime',
+                        ),
+                        leading: const Icon(
+                          Icons.event_note,
+                          color: Colors.blue,
+                        ),
                       ),
-                      leading: const Icon(Icons.event_note, color: Colors.blue),
-                    ),
-                  );
-                },
-              ),
+                    );
+                  },
+                );
+              },
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (e, _) => Center(
                 child: TextButton(

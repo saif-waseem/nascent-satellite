@@ -165,7 +165,7 @@ class _CloseShiftDialog extends HookConsumerWidget {
             Container(
               padding: const EdgeInsets.all(12),
               width: double.infinity,
-              decoration: BoxDecoration(color: diffColor.withOpacity(0.1), borderRadius: BorderRadius.circular(8), border: Border.all(color: diffColor)),
+              decoration: BoxDecoration(color: diffColor.withValues(alpha:0.1), borderRadius: BorderRadius.circular(8), border: Border.all(color: diffColor)),
               child: Text(
                 diffText,
                 textAlign: TextAlign.center,
@@ -201,7 +201,7 @@ class _CloseShiftDialog extends HookConsumerWidget {
               ref.invalidate(activeShiftFutureProvider((tenantId: shift.tenantId, staffId: shift.staffId)));
               ref.invalidate(shiftHistoryFutureProvider(shift.tenantId));
 
-              // Auto Clock-out staff
+              var clockOutConfirmed = true;
               try {
                  final attendanceRepo = ref.read(attendanceRepositoryProvider);
                  final activeAtt = await attendanceRepo.getActiveAttendance(shift.tenantId, shift.staffId);
@@ -209,7 +209,7 @@ class _CloseShiftDialog extends HookConsumerWidget {
                     await attendanceRepo.checkOut(shift.tenantId, activeAtt.id, DateTime.now());
                  }
               } catch (e) {
-                 debugPrint('Auto clock-out failed: $e');
+                 clockOutConfirmed = false;
               }
 
               // Log the action
@@ -224,7 +224,7 @@ class _CloseShiftDialog extends HookConsumerWidget {
 
               if (context.mounted) {
                 Navigator.pop(context);
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم إغلاق الشفت بنجاح.')));
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(clockOutConfirmed ? 'تم إغلاق الشفت بنجاح.' : 'أُغلق الشفت. تعذّر تأكيد الانصراف، راجع سجل الحضور.')));
               }
             },
             child: const Text('تأكيد وإغلاق نهائي'),
@@ -307,7 +307,7 @@ class _CloseShiftDialog extends HookConsumerWidget {
                 ref.invalidate(activeShiftFutureProvider((tenantId: shift.tenantId, staffId: shift.staffId)));
                 ref.invalidate(shiftHistoryFutureProvider(shift.tenantId));
                 
-                // Auto Clock-out
+                var clockOutConfirmed = true;
                 try {
                   final attendanceRepo = ref.read(attendanceRepositoryProvider);
                   final activeAtt = await attendanceRepo.getActiveAttendance(shift.tenantId, shift.staffId);
@@ -315,12 +315,12 @@ class _CloseShiftDialog extends HookConsumerWidget {
                     await attendanceRepo.checkOut(shift.tenantId, activeAtt.id, DateTime.now());
                   }
                 } catch (e) {
-                  debugPrint('Auto clock-out failed: $e');
+                  clockOutConfirmed = false;
                 }
 
                 if (context.mounted) {
                   Navigator.pop(context);
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم إغلاق الشفت بنجاح.')));
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(clockOutConfirmed ? 'تم إغلاق الشفت بنجاح.' : 'أُغلق الشفت. تعذّر تأكيد الانصراف، راجع سجل الحضور.')));
                 }
               }
             },

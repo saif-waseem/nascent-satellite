@@ -1,192 +1,380 @@
-import 'package:shared_models/shared_models.dart';
+import 'dart:async';
+import 'package:gd_lan/device_seat.dart';
+import 'package:gd_lan/local_books.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import '../../../core/services/firestore_rest_service.dart';
+import 'package:realtime_client/realtime_client.dart';
+import 'package:shared_models/shared_models.dart';
+import 'package:uuid/uuid.dart';
+import '../../../core/providers/tenant_provider.dart';
 import '../../../core/services/local_db_service.dart';
-import '../../../core/models/sync_queue_item.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import '../../../../core/providers/tenant_provider.dart';
-import 'dart:convert';
+import '../../settings/data/staff_repository.dart' show StaffCall;
 
-class AttendanceRepository {
-  final FirestoreRestService _restService;
-  final SharedPreferences _prefs;
+typedef AttendanceRow = Map<String, dynamic>;
+typedef AttendanceRecords = List<AttendanceModel>;
 
-  AttendanceRepository(this._restService, this._prefs);
-
-  static const String _activeAttendanceKey = 'active_attendance_record';
-
-  Future<List<AttendanceModel>> getDailyAttendance(String tenantId, DateTime date) async {
-    final startOfDay = DateTime(date.year, date.month, date.day);
-    final endOfDay = startOfDay.add(const Duration(days: 1));
-    
-    final query = {
-      'where': {
-        'fieldFilter': {
-          'field': {'fieldPath': 'tenantId'},
-          'op': 'EQUAL',
-          'value': {'stringValue': tenantId}
-        }
-      }
-    };
-    
-    try {
-      final results = await _restService.runQuery('attendance', query);
-      final list = results.map((data) => AttendanceModel.fromJson(data)).where((record) {
-        return record.checkIn.isAfter(startOfDay) && record.checkIn.isBefore(endOfDay);
-      }).toList();
-      
-      list.sort((a, b) => b.checkIn.compareTo(a.checkIn));
-      return list;
-    } catch (_) {
-      return []; // Return empty list if offline and no specific daily cache
-    }
+Stream<void> _changes(String topic) {
+  final client = RealtimeClient(
+    DeviceSeat.realtimeEndpoint,
+    params: {'apikey': DeviceSeat.realtimeKey},
+  );
+  late final StreamController<void> controller;
+  void notify() {
+    if (!controller.isClosed) controller.add(null);
   }
 
-  Future<List<AttendanceModel>> getAttendanceHistory(String tenantId, String? staffId) async {
-    final filters = [
-      {
-        'fieldFilter': {
-          'field': {'fieldPath': 'tenantId'},
-          'op': 'EQUAL',
-          'value': {'stringValue': tenantId}
-        }
+  final channel = client.channel(topic);
+  controller = StreamController<void>(
+    onListen: () {
+      channel
+          .onBroadcast(event: 'changed', callback: (_) => notify())
+          .subscribe((status, error) {
+            if (status == RealtimeSubscribeStatus.subscribed) notify();
+          });
+    },
+    onCancel: () async {
+      try {
+        await client.removeChannel(channel);
+      } finally {
+        await client.disconnect();
       }
-    ];
-    
-    if (staffId != null) {
-      filters.add({
-        'fieldFilter': {
-          'field': {'fieldPath': 'staffId'},
-          'op': 'EQUAL',
-          'value': {'stringValue': staffId}
-        }
-      });
+    },
+  );
+  return controller.stream;
+}
+
+class AttendanceRepository {
+  final TenantModel? tenant;
+  final StaffCall call;
+  final LocalBooks Function(String) books;
+  final Stream<void> Function(String) events;
+  final _writes = StreamController<void>.broadcast();
+
+  AttendanceRepository(
+    this.tenant, {
+    this.books = LocalBooks.new,
+    this.call = DeviceSeat.staff,
+    this.events = _changes,
+  });
+  void dispose() {
+    _writes.close();
+  }
+
+  TenantModel _plan(String shop) {
+    final t = tenant;
+    if (t == null ||
+        shop.isEmpty ||
+        t.id != shop ||
+        !t.isActive ||
+        !t.isPosEnabled ||
+        t.isPosSubscriptionExpiredBeyondGrace) {
+      throw StateError('تحقق من المتجر واشتراك الكاشير');
+    }
+    return t;
+  }
+
+  static AttendanceModel decode(String shop, AttendanceRow row) {
+    if (row['tenantId'] != shop || row['checkIn'] == null) {
+      throw StateError('سجل حضور غير صالح');
+    }
+    final r = AttendanceModel.fromJson(row);
+    if (r.id.isEmpty ||
+        r.staffId.isEmpty ||
+        r.checkOut?.isBefore(r.checkIn) == true) {
+      throw StateError('بيانات الدوام غير صالحة');
+    }
+    return r;
+  }
+
+  static AttendanceRecords _sorted(Iterable<AttendanceModel> rows) =>
+      rows.toList()..sort((a, b) => b.checkIn.compareTo(a.checkIn));
+  static AttendanceRecords day(AttendanceRecords rows, DateTime date) {
+    final start = DateTime(date.year, date.month, date.day);
+    final end = DateTime(date.year, date.month, date.day + 1);
+    return rows
+        .where((r) => !r.checkIn.isBefore(start) && r.checkIn.isBefore(end))
+        .toList();
+  }
+
+  static AttendanceModel? active(AttendanceRecords rows, String staff) {
+    final open = rows.where((r) => r.staffId == staff && r.checkOut == null);
+    if (open.length > 1) {
+      throw StateError("راجع تكرار سجلات الحضور المفتوحة");
+    }
+    return open.firstOrNull;
+  }
+
+  static AttendanceRecords history(AttendanceRecords rows, String? staff) =>
+      staff == null ? rows : rows.where((r) => r.staffId == staff).toList();
+
+  Future<AttendanceRow> _cloud(
+    String shop,
+    String op, {
+    int? since,
+    AttendanceRow? row,
+  }) async {
+    if (!_plan(shop).isPosCloudAllowed) {
+      throw StateError('الدوام السحابي غير متاح');
+    }
+    final result = await call(shop, {
+      'table': 'attendance',
+      'op': op,
+      'since': ?since,
+      'row': ?row,
+    });
+    if (result['saved'] != true) throw StateError('تعذر تأكيد العملية');
+    return result;
+  }
+
+  // Broadcast messages are hints only. Never apply values from a public channel.
+  Stream<AttendanceRecords> _watchCloud(String shop) {
+    final cache = <String, AttendanceModel>{};
+    int? revision;
+    String? topic;
+    bool busy = false, again = false, stopped = false;
+    StreamSubscription<void>? hints, writes;
+    Timer? timer;
+    late final StreamController<AttendanceRecords> out;
+    Future<void> refresh() async {
+      if (stopped) return;
+      if (busy) {
+        again = true;
+        return;
+      }
+      busy = true;
+      try {
+        do {
+          again = false;
+          final data = await _cloud(shop, 'list', since: revision);
+          if (stopped) return;
+          final next = data['revision'] as int;
+          final name = data['topic'] as String;
+          final delta = (data['rows'] as List)
+              .cast<AttendanceRow>()
+              .map((row) => decode(shop, row))
+              .toList();
+          if (topic != null && topic != name && revision != null) {
+            revision = null;
+            again = true;
+            continue;
+          }
+          if (revision == null || next < revision!) cache.clear();
+          for (final row in delta) {
+            cache[row.id] = row;
+          }
+          revision = next;
+          out.add(_sorted(cache.values));
+          if (topic != name) {
+            await hints?.cancel();
+            if (stopped) return;
+            hints = events(name).listen(
+              (_) => refresh(),
+              onError: (Object _) {
+                /* periodic catch-up */
+              },
+            );
+            topic = name;
+          }
+        } while (again && !stopped);
+      } catch (e, s) {
+        if (!stopped) out.addError(e, s);
+      } finally {
+        busy = false;
+      }
     }
 
-    final query = {
-      'where': {
-        'compositeFilter': {
-          'op': 'AND',
-          'filters': filters
-        }
+    out = StreamController<AttendanceRecords>(
+      onListen: () {
+        writes = _writes.stream.listen((_) => refresh());
+        timer = Timer.periodic(const Duration(minutes: 2), (_) => refresh());
+        refresh();
       },
-      'limit': 100
-    };
+      onCancel: () async {
+        stopped = true;
+        timer?.cancel();
+        await writes?.cancel();
+        await hints?.cancel();
+      },
+    );
+    return out.stream;
+  }
 
-    try {
-      final results = await _restService.runQuery('attendance', query);
-      final list = results.map((data) => AttendanceModel.fromJson(data)).toList();
-      list.sort((a, b) => b.checkIn.compareTo(a.checkIn));
-      return list;
-    } catch (_) {
-      return [];
+  static Box<AttendanceModel> get _box =>
+      LocalDbService.getBox<AttendanceModel>('attendance');
+  AttendanceRecords _local(String shop) =>
+      _sorted(_box.values.where((r) => r.tenantId == shop));
+  Stream<AttendanceRecords> watch(String shop) {
+    final plan = _plan(shop);
+    if (plan.isPosCloudAllowed) return _watchCloud(shop);
+    if (plan.usesPosLanMaster) {
+      return books(
+        shop,
+      ).watch('attendance', (row) => decode(shop, row)).map(_sorted);
+    }
+    late final StreamController<AttendanceRecords> controller;
+    StreamSubscription? sub;
+    controller = StreamController<AttendanceRecords>(
+      onListen: () {
+        sub = _box.watch().listen((e) {
+          if (e.key.toString().startsWith('$shop/')) {
+            controller.add(_local(shop));
+          }
+        });
+        controller.add(_local(shop));
+      },
+      onCancel: () async {
+        await sub?.cancel();
+      },
+    );
+    return controller.stream;
+  }
+
+  Future<AttendanceRecords> getAttendanceHistory(
+    String shop,
+    String? staff,
+  ) async {
+    final plan = _plan(shop);
+    if (plan.isPosCloudAllowed) {
+      final data = await _cloud(shop, 'list');
+      return history(
+        _sorted(
+          (data['rows'] as List).cast<AttendanceRow>().map(
+            (row) => decode(shop, row),
+          ),
+        ),
+        staff,
+      );
+    }
+    if (plan.usesPosLanMaster) {
+      return history(
+        _sorted(
+          await books(shop).list('attendance', (row) => decode(shop, row)),
+        ),
+        staff,
+      );
+    }
+    return history(_local(shop), staff);
+  }
+
+  Future<AttendanceRecords> getDailyAttendance(
+    String shop,
+    DateTime date,
+  ) async => day(await getAttendanceHistory(shop, null), date);
+  Future<AttendanceModel?> getActiveAttendance(
+    String shop,
+    String staff,
+  ) async => active(await getAttendanceHistory(shop, staff), staff);
+
+  Future<void> _submit(String shop, String op, AttendanceRow row) async {
+    final plan = _plan(shop);
+    if (plan.usesPosLanMaster) {
+      await books(shop).punch(row);
+    } else {
+      try {
+        await _cloud(shop, op, row: row);
+      } finally {
+        if (!_writes.isClosed) _writes.add(null);
+      }
     }
   }
 
   Future<void> checkIn(AttendanceModel attendance) async {
-    final id = DateTime.now().millisecondsSinceEpoch.toString();
-    final newRecord = attendance.copyWith(id: id);
-    final data = newRecord.toJson()..['id'] = id;
-
-    try {
-      await _restService.setDocument('attendance/$id', data);
-    } catch (e) {
-      await LocalDbService.addToSyncQueue(
-        collectionPath: 'attendance/$id',
-        data: data,
-        action: SyncAction.create,
-      );
+    final shop = attendance.tenantId;
+    final plan = _plan(shop);
+    final record = attendance.copyWith(id: const Uuid().v4());
+    if (record.checkOut != null || record.staffId.isEmpty) {
+      throw StateError('تحقق من بيانات الحضور');
     }
-    await _cacheActiveAttendance(newRecord);
-  }
-
-  Future<void> checkOut(String tenantId, String attendanceId, DateTime checkOutTime) async {
-    final data = {
-      'checkOut': checkOutTime.toIso8601String(),
-    };
-
-    try {
-      await _restService.setDocument('attendance/$attendanceId', data, isUpdate: true);
-    } catch (e) {
-      await LocalDbService.addToSyncQueue(
-        collectionPath: 'attendance/$attendanceId',
-        data: data..['id'] = attendanceId,
-        action: SyncAction.update,
-      );
+    if (plan.usesPosLanMaster || plan.isPosCloudAllowed) {
+      return _submit(shop, 'checkIn', record.toJson());
     }
-    await _prefs.remove(_activeAttendanceKey);
-  }
-
-  Future<AttendanceModel?> getActiveAttendance(String tenantId, String staffId) async {
-    try {
-      final query = {
-        'where': {
-          'compositeFilter': {
-            'op': 'AND',
-            'filters': [
-              {
-                'fieldFilter': {
-                  'field': {'fieldPath': 'tenantId'},
-                  'op': 'EQUAL',
-                  'value': {'stringValue': tenantId}
-                }
-              },
-              {
-                'fieldFilter': {
-                  'field': {'fieldPath': 'staffId'},
-                  'op': 'EQUAL',
-                  'value': {'stringValue': staffId}
-                }
-              }
-            ]
-          }
-        }
-      };
-
-      final results = await _restService.runQuery('attendance', query);
-      for (var data in results) {
-        if (data['checkOut'] == null) {
-          final record = AttendanceModel.fromJson(data);
-          await _cacheActiveAttendance(record);
-          return record;
-        }
-      }
-    } catch (e) {
-      return _getCachedActiveAttendance(tenantId, staffId);
+    final person = LocalDbService.getBox<StaffMemberModel>('staff').values
+        .where(
+          (s) => s.tenantId == shop && s.id == record.staffId && s.isActive,
+        )
+        .firstOrNull;
+    if (person == null) throw StateError('الموظف غير متاح');
+    if (_box.values.any(
+      (r) =>
+          r.tenantId == shop &&
+          r.staffId == record.staffId &&
+          r.checkOut == null,
+    )) {
+      throw StateError('سُجّل الحضور مسبقاً');
     }
-    return null;
+    await _box.put(
+      '$shop/${record.id}',
+      record.copyWith(staffName: person.name),
+    );
   }
 
-  Future<void> _cacheActiveAttendance(AttendanceModel attendance) async {
-    await _prefs.setString(_activeAttendanceKey, jsonEncode(attendance.toJson()..['id'] = attendance.id));
+  Future<void> checkOut(String shop, String id, DateTime time) async {
+    final plan = _plan(shop);
+    if (plan.isPosCloudAllowed) {
+      final current = (await getAttendanceHistory(
+        shop,
+        null,
+      )).where((r) => r.id == id).singleOrNull;
+      _validateClose(current, shop, time);
+      return _submit(shop, 'checkOut', {
+        'tenantId': shop,
+        'id': id,
+        'staffId': current!.staffId,
+        'checkOut': time.toIso8601String(),
+      });
+    }
+    if (plan.usesPosLanMaster) {
+      final row = await books(
+        shop,
+      ).get<AttendanceRow>('attendance', id, (r) => r);
+      _validateClose(row == null ? null : decode(shop, row), shop, time);
+      return _submit(shop, 'checkOut', {
+        ...row!,
+        'checkOut': time.toIso8601String(),
+      });
+    }
+    final key = '$shop/$id';
+    final current = _box.get(key);
+    _validateClose(current, shop, time);
+    await _box.put(key, current!.copyWith(checkOut: time));
   }
 
-  AttendanceModel? _getCachedActiveAttendance(String tenantId, String staffId) {
-    final data = _prefs.getString(_activeAttendanceKey);
-    if (data == null) return null;
-    try {
-      final record = AttendanceModel.fromJson(jsonDecode(data));
-      if (record.tenantId == tenantId && record.staffId == staffId && record.checkOut == null) {
-        return record;
-      }
-    } catch (_) {}
-    return null;
+  void _validateClose(AttendanceModel? r, String shop, DateTime time) {
+    if (r == null ||
+        r.tenantId != shop ||
+        r.checkOut != null ||
+        time.isBefore(r.checkIn)) {
+      throw StateError('تحقق من الحضور ووقت الانصراف');
+    }
   }
 }
 
 final attendanceRepositoryProvider = Provider((ref) {
-  final prefs = ref.watch(sharedPreferencesProvider);
-  return AttendanceRepository(ref.watch(firestoreRestServiceProvider), prefs);
+  final repo = AttendanceRepository(ref.watch(tenantProvider).asData?.value);
+  ref.onDispose(repo.dispose);
+  return repo;
 });
-
-final dailyAttendanceProvider = FutureProvider.family<List<AttendanceModel>, ({String tenantId, DateTime date})>((ref, args) {
-  return ref.watch(attendanceRepositoryProvider).getDailyAttendance(args.tenantId, args.date);
-});
-
-final activeAttendanceProvider = FutureProvider.family<AttendanceModel?, ({String tenantId, String staffId})>((ref, args) {
-  return ref.watch(attendanceRepositoryProvider).getActiveAttendance(args.tenantId, args.staffId);
-});
-
-final attendanceHistoryProvider = FutureProvider.family<List<AttendanceModel>, ({String tenantId, String? staffId})>((ref, args) {
-  return ref.watch(attendanceRepositoryProvider).getAttendanceHistory(args.tenantId, args.staffId);
-});
+final attendanceFeedProvider = StreamProvider.autoDispose
+    .family<AttendanceRecords, String>(
+      (ref, shop) => ref.watch(attendanceRepositoryProvider).watch(shop),
+    );
+final dailyAttendanceProvider = FutureProvider.autoDispose
+    .family<AttendanceRecords, ({String tenantId, DateTime date})>(
+      (ref, args) async => AttendanceRepository.day(
+        await ref.watch(attendanceFeedProvider(args.tenantId).future),
+        args.date,
+      ),
+    );
+final activeAttendanceProvider = FutureProvider.autoDispose
+    .family<AttendanceModel?, ({String tenantId, String staffId})>(
+      (ref, args) async => AttendanceRepository.active(
+        await ref.watch(attendanceFeedProvider(args.tenantId).future),
+        args.staffId,
+      ),
+    );
+final attendanceHistoryProvider = FutureProvider.autoDispose
+    .family<AttendanceRecords, ({String tenantId, String? staffId})>(
+      (ref, args) async => AttendanceRepository.history(
+        await ref.watch(attendanceFeedProvider(args.tenantId).future),
+        args.staffId,
+      ),
+    );

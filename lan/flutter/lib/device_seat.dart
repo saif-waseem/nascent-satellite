@@ -21,6 +21,12 @@ class SeatDenied implements Exception {
 
 class DeviceSeat {
   static const _vault = FlutterSecureStorage();
+  static String get realtimeEndpoint {
+    final uri=Uri.parse(_service);
+    return uri.replace(scheme:uri.scheme=='https'?'wss':'ws',path:'/realtime/v1').toString();
+  }
+  static String get realtimeKey => _publishable;
+
   static const _service = String.fromEnvironment(
     'SUPABASE_URL',
     defaultValue: 'https://axcdhxubqzbzjpbhyvvf.supabase.co',

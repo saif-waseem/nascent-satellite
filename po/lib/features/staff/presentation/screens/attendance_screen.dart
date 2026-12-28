@@ -16,38 +16,50 @@ class AttendanceScreen extends ConsumerWidget {
     final tenantId = ref.watch(tenantIdProvider);
     final staffAsync = ref.watch(staffListProvider(tenantId));
     final currentStaff = ref.watch(currentStaffProvider);
-    final isManagerial = currentStaff?.roleName.toLowerCase() == 'admin' || currentStaff?.roleName.toLowerCase() == 'manager';
+    final isManagerial =
+        currentStaff?.roleName.toLowerCase() == 'admin' ||
+        currentStaff?.roleName.toLowerCase() == 'manager';
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('حضور وانصراف الموظفين'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.history),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (context) => const AttendanceHistoryScreen()),
+          if (isManagerial)
+            IconButton(
+              icon: const Icon(Icons.history),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const AttendanceHistoryScreen(),
+                ),
+              ),
             ),
-          ),
         ],
       ),
-      floatingActionButton: currentStaff!=null && (currentStaff.pinCode??'').isNotEmpty && ref.watch(permissionsProvider).contains(PosPermission.manageSettings) ? FloatingActionButton.extended(
-        onPressed: () => showStaffEditor(context,tenantId),
-        icon: const Icon(Icons.person_add),
-        label: const Text('إضافة موظف'),
-      ) : null,
+      floatingActionButton:
+          currentStaff != null &&
+              (currentStaff.pinCode ?? '').isNotEmpty &&
+              ref
+                  .watch(permissionsProvider)
+                  .contains(PosPermission.manageSettings)
+          ? FloatingActionButton.extended(
+              onPressed: () => showStaffEditor(context, tenantId),
+              icon: const Icon(Icons.person_add),
+              label: const Text('إضافة موظف'),
+            )
+          : null,
       body: staffAsync.when(
         data: (staffList) {
-          final visibleStaff = isManagerial 
-            ? staffList 
-            : staffList.where((s) => s.id == currentStaff?.id).toList();
+          final visibleStaff = isManagerial
+              ? staffList
+              : staffList.where((s) => s.id == currentStaff?.id).toList();
 
           if (visibleStaff.isEmpty) {
             return const Center(child: Text('لا يوجد موظفون متاحون'));
           }
 
           return ListView.builder(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
             itemCount: visibleStaff.length,
             itemBuilder: (context, index) {
               final staff = visibleStaff[index];
@@ -56,11 +68,10 @@ class AttendanceScreen extends ConsumerWidget {
           );
         },
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, __) => Center(child: Text('Error: $e')),
+        error: (e, _) => Center(child: Text('Error: $e')),
       ),
     );
   }
-
 }
 
 class _StaffAttendanceCard extends ConsumerWidget {
@@ -70,84 +81,159 @@ class _StaffAttendanceCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tenantId = ref.watch(tenantIdProvider);
-    final activeAttendanceAsync = ref.watch(activeAttendanceProvider((tenantId: tenantId, staffId: staff.id)));
+    final activeAttendanceAsync = ref.watch(
+      activeAttendanceProvider((tenantId: tenantId, staffId: staff.id)),
+    );
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: ListTile(
-        title: Text(staff.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+        title: Text(
+          staff.name,
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
         subtitle: Text(staff.roleName),
         leading: IconButton(
           icon: const Icon(Icons.history, color: Colors.blue),
           onPressed: () => Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (context) => AttendanceHistoryScreen(staffId: staff.id, staffName: staff.name),
+              builder: (context) => AttendanceHistoryScreen(
+                staffId: staff.id,
+                staffName: staff.name,
+              ),
             ),
           ),
         ),
         trailing: activeAttendanceAsync.when(
           data: (active) => _buildActionButton(context, ref, active, tenantId),
           loading: () => const CircularProgressIndicator(),
-          error: (_, __) => const Icon(Icons.error, color: Colors.red),
+          error: (_, _) => IconButton(
+            tooltip: 'تعذرت قراءة الدوام. أعد المحاولة',
+            icon: const Icon(Icons.refresh),
+            onPressed: () => ref.invalidate(attendanceFeedProvider(tenantId)),
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildActionButton(BuildContext context, WidgetRef ref, AttendanceModel? active, String tenantId) {
+  Widget _buildActionButton(
+    BuildContext context,
+    WidgetRef ref,
+    AttendanceModel? active,
+    String tenantId,
+  ) {
     if (active == null) {
       return ElevatedButton.icon(
         onPressed: () => _handleCheckIn(context, ref, tenantId),
         icon: const Icon(Icons.login),
         label: const Text('تسجيل حضور'),
-        style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: Colors.green,
+          foregroundColor: Colors.white,
+        ),
       );
     } else {
       return ElevatedButton.icon(
         onPressed: () => _handleCheckOut(context, ref, active, tenantId),
         icon: const Icon(Icons.logout),
         label: const Text('تسجيل انصراف'),
-        style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.white),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: Colors.orange,
+          foregroundColor: Colors.white,
+        ),
       );
     }
   }
 
-  Future<void> _handleCheckIn(BuildContext context, WidgetRef ref, String tenantId) async {
+  Future<void> _handleCheckIn(
+    BuildContext context,
+    WidgetRef ref,
+    String tenantId,
+  ) async {
     final pin = await _showPinDialog(context);
-    if (!context.mounted || pin == null || ref.read(tenantIdProvider) != tenantId) return;
+    if (!context.mounted ||
+        pin == null ||
+        ref.read(tenantIdProvider) != tenantId) {
+      return;
+    }
     if (pin != (staff.pinCode ?? '')) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('كود PIN خاطئ'), backgroundColor: Colors.red));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('كود PIN خاطئ'),
+            backgroundColor: Colors.red,
+          ),
+        );
       }
       return;
     }
 
-    await ref.read(attendanceRepositoryProvider).checkIn(AttendanceModel(
-      id: '',
-      staffId: staff.id,
-      staffName: staff.name,
-      tenantId: tenantId,
-      checkIn: DateTime.now(),
-    ));
-
-    if (!context.mounted) return;
-    ref.invalidate(activeAttendanceProvider((tenantId: tenantId, staffId: staff.id)));
+    try {
+      await ref
+          .read(attendanceRepositoryProvider)
+          .checkIn(
+            AttendanceModel(
+              id: '',
+              staffId: staff.id,
+              staffName: staff.name,
+              tenantId: tenantId,
+              checkIn: DateTime.now(),
+            ),
+          );
+    } catch (_) {
+      if (!context.mounted) return;
+      ref.invalidate(attendanceFeedProvider(tenantId));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'تعذّر تأكيد الدوام. تحقق من الاتصال وراجع السجل قبل إعادة المحاولة.',
+          ),
+        ),
+      );
+    }
   }
 
-  Future<void> _handleCheckOut(BuildContext context, WidgetRef ref, AttendanceModel active, String tenantId) async {
+  Future<void> _handleCheckOut(
+    BuildContext context,
+    WidgetRef ref,
+    AttendanceModel active,
+    String tenantId,
+  ) async {
     final pin = await _showPinDialog(context);
-    if (!context.mounted || pin == null || ref.read(tenantIdProvider) != tenantId) return;
+    if (!context.mounted ||
+        pin == null ||
+        ref.read(tenantIdProvider) != tenantId) {
+      return;
+    }
     if (pin != (staff.pinCode ?? '')) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('كود PIN خاطئ'), backgroundColor: Colors.red));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('كود PIN خاطئ'),
+            backgroundColor: Colors.red,
+          ),
+        );
       }
       return;
     }
 
-    await ref.read(attendanceRepositoryProvider).checkOut(tenantId, active.id, DateTime.now());
-    if (!context.mounted) return;
-    ref.invalidate(activeAttendanceProvider((tenantId: tenantId, staffId: staff.id)));
+    try {
+      await ref
+          .read(attendanceRepositoryProvider)
+          .checkOut(tenantId, active.id, DateTime.now());
+    } catch (_) {
+      if (!context.mounted) return;
+      ref.invalidate(attendanceFeedProvider(tenantId));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'تعذّر تأكيد الدوام. تحقق من الاتصال وراجع السجل قبل إعادة المحاولة.',
+          ),
+        ),
+      );
+    }
   }
 
   Future<String?> _showPinDialog(BuildContext context) async {
@@ -158,8 +244,14 @@ class _StaffAttendanceCard extends ConsumerWidget {
         builder: (dialog) => AlertDialog(
           title: Text('تأكيد التسجيل للموظف ${staff.name}'),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إلغاء')),
-            FilledButton(onPressed: () => Navigator.pop(dialog, ''), child: const Text('تأكيد')),
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, ''),
+              child: const Text('تأكيد'),
+            ),
           ],
         ),
       );
@@ -168,7 +260,8 @@ class _StaffAttendanceCard extends ConsumerWidget {
     try {
       final auth = LocalAuthentication();
       final canAuthenticateWithBiometrics = await auth.canCheckBiometrics;
-      final canAuthenticate = canAuthenticateWithBiometrics || await auth.isDeviceSupported();
+      final canAuthenticate =
+          canAuthenticateWithBiometrics || await auth.isDeviceSupported();
 
       if (canAuthenticate) {
         final didAuthenticate = await auth.authenticate(
@@ -194,8 +287,14 @@ class _StaffAttendanceCard extends ConsumerWidget {
           decoration: const InputDecoration(labelText: 'كود PIN'),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
-          FilledButton(onPressed: () => Navigator.pop(context, controller.text), child: const Text('تأكيد')),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text),
+            child: const Text('تأكيد'),
+          ),
         ],
       ),
     );
@@ -210,33 +309,64 @@ class AttendanceHistoryScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tenantId = ref.watch(tenantIdProvider);
-    final historyAsync = ref.watch(attendanceHistoryProvider((tenantId: tenantId, staffId: staffId)));
+    final employee = ref.watch(currentStaffProvider);
+    if (employee == null ||
+        employee.tenantId != tenantId ||
+        (employee.id != staffId &&
+            !['admin', 'manager'].contains(employee.roleName.toLowerCase()))) {
+      return const Scaffold(
+        body: Center(child: Text('لا تملك صلاحية عرض هذا السجل')),
+      );
+    }
+    final historyAsync = ref.watch(
+      attendanceHistoryProvider((tenantId: tenantId, staffId: staffId)),
+    );
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(staffName != null ? 'سجل حضور: $staffName' : 'سجل الحضور العام'),
+        title: Text(
+          staffName != null ? 'سجل حضور: $staffName' : 'سجل الحضور العام',
+        ),
       ),
       body: historyAsync.when(
         data: (history) => ListView.builder(
           itemCount: history.length,
           itemBuilder: (context, index) {
             final record = history[index];
-            final checkInDate = record.checkIn.toString().substring(0, 10);
-            final checkInTime = record.checkIn.toString().substring(11, 16);
-            final checkOutTime = record.checkOut != null ? record.checkOut.toString().substring(11, 16) : '--:--';
+            final checkInDate = record.checkIn.toLocal().toString().substring(
+              0,
+              10,
+            );
+            final checkInTime = record.checkIn.toLocal().toString().substring(
+              11,
+              16,
+            );
+            final checkOutTime = record.checkOut != null
+                ? record.checkOut!.toLocal().toString().substring(11, 16)
+                : '--:--';
 
             return Card(
               margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: ListTile(
-                title: Text(record.staffName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text('التاريخ: $checkInDate | الحضور: $checkInTime | الانصراف: $checkOutTime'),
+                title: Text(
+                  record.staffName,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  'التاريخ: $checkInDate | الحضور: $checkInTime | الانصراف: $checkOutTime',
+                ),
                 leading: const Icon(Icons.event_note, color: Colors.blue),
               ),
             );
           },
         ),
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, __) => Center(child: Text('خطأ: $e')),
+        error: (e, _) => Center(
+          child: TextButton(
+            onPressed: () => ref.invalidate(attendanceFeedProvider(tenantId)),
+            child: const Text('تعذرت قراءة سجل الدوام. أعد المحاولة'),
+          ),
+        ),
       ),
     );
   }

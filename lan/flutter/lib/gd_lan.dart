@@ -176,6 +176,15 @@ class LanSession {
       throw StateError('حدّث خدمة الكاشير على الرئيسي وأعد تشغيلها قبل استخدام الرمز');
     }
   }
+  // A clock event is only confirmed by the primary. Never queue a stale punch.
+  Future<void> commitAttendance(String id,RecordMap body) async {
+    final result=await _request(_http,profile,'POST','/v1/commit',{
+      'id':newId(),'tenant':tenant,'generation':_box.get('generation'),
+      'writes':[write('attendance',id,body)],
+    });
+    await _apply(result['rows']);
+  }
+
   // Personnel changes require a live manager. Never persist their PIN in a retry draft.
   Future<void> commitPersonnel(RecordMap change,RecordMap proof) async {
     final result=await _request(_http,profile,'POST','/v1/personnel',{

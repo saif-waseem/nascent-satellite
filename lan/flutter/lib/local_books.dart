@@ -21,6 +21,10 @@ class LocalBooks {
     await lan.setBody(collection,key,{...data,'id':key,'tenantId':tenant});
   }
   Future<void> remove(String collection,String id)async=> (await session).setBody(collection,id,null);
+  Future<void> punch(RecordMap body) async {
+    final lan=await session;
+    await lan.commitAttendance(body['id'] as String,body);
+  }
   Future<void> writePersonnel(String table,String id,RecordMap? data,String actor,String pin) async {
     final lan=await session;
     await lan.commitPersonnel(lan.write(table,id,data),{'id':actor,'pin':pin});

@@ -135,6 +135,10 @@ test('staff rules and trusted service on the local Firestore emulator',async t=>
      assert.equal((await post({...q,op:'checkIn',row})).status,403);
    }finally{svc.rpc=old;svc.request=send;await pg.close();}
  });
+ if(process.env.GD_POS_TEST_DIRECTORY)await t.test('live loopback cashier client',async()=>{
+   const {runCashier}=await import('./cashier-loopback.mjs');
+   await runCashier({db,request,fixture});
+ });
  await t.test('transfer into D only from selected device, no overwrite',async()=>{
    tier='B';job={pending:true,source:'B',target:'D',selected:false,remaining:0};
    const transfer={op:'import',table:'staff',id:'s',row:{id:'s',tenantId:tenant,roleName:'cashier',name:'demo'}};

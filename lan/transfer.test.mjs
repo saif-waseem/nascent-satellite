@@ -30,3 +30,17 @@ test('attendance transfers preserve history, reject double check-in and roll bac
  assert.deepEqual(transfer(s,'pos'),rows);
  assert.deepEqual(transfer(s,'cars'),[]);
 });
+
+test('a return transfer can only close the original open punch',t=>{
+ const s=new LanStore(':memory:','t');t.after(()=>s.db.close());
+ const entry=(id,checkOut=null)=>({collection:'attendance',id,body:{
+   id,tenantId:'t',staffId:'s',staffName:'S',checkIn:'2026-12-27T09:00:00Z',checkOut
+ }});
+ transfer(s,'pos',[entry('a')]);
+ const closed=entry('a','2026-12-27T10:00:00Z');
+ const changed=structuredClone(closed);changed.body.staffId='other';
+ assert.throws(()=>transfer(s,'pos',[changed]));
+ assert.deepEqual(transfer(s,'pos',[entry('b'),closed]),[closed,entry('b')]);
+ assert.throws(()=>transfer(s,'pos',[entry('a'),entry('b')]));
+ assert.deepEqual(transfer(s,'pos'),[closed,entry('b')]);
+});

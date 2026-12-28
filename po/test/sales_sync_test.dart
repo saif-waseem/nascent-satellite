@@ -59,6 +59,7 @@ void main() {
     });
     
     // Register Adapters
+    Hive.registerAdapter(AttendanceModelAdapter());
     Hive.registerAdapter(StaffMemberModelAdapter());
     Hive.registerAdapter(PosRoleModelAdapter());
     Hive.registerAdapter(ProductModelAdapter());
@@ -75,6 +76,7 @@ void main() {
     Hive.registerAdapter(PurchaseInvoiceModelAdapter());
     Hive.registerAdapter(PurchaseInvoiceStatusAdapter());
     await Hive.openBox<SupplierModel>('suppliers');
+    await Hive.openBox<AttendanceModel>('attendance');
     await Hive.openBox<StaffMemberModel>('staff');
     await Hive.openBox<PosRoleModel>('roles');
     await Hive.openBox<String>('debt_history');
@@ -109,14 +111,30 @@ void main() {
       final roles = Hive.box<PosRoleModel>('roles');
       await staff.put('s', StaffMemberModel(id: 's', tenantId: 't', name: 'test', roleName: 'reports', createdAt: DateTime(2025)));
       await roles.put('t/r', const PosRoleModel(id: 'r', tenantId: 't', name: 'reports', permissions: ['viewReports']));
+      final clock=Hive.box<AttendanceModel>('attendance');
+      final open=AttendanceModel(id:'p',tenantId:'t',staffId:'s',staffName:'test',checkIn:DateTime(2026));
+      final closed=open.copyWith(id:'c',checkOut:DateTime(2026,1,1,12));
+      await clock.putAll({'t/p':open,'t/c':closed,'other/p':open.copyWith(tenantId:'other')});
       final rows = await transfer.read(false);
-      expect(rows.map((r) => r['collection']), unorderedEquals(['staff','roles']));
+      await clock.deleteAll(['t/p','t/c']);
+      expect(rows.map((r) => r['collection']), unorderedEquals(['staff','roles','attendance','attendance']));
       await staff.clear();
       await roles.clear();
       await transfer.save(rows, false);
       await transfer.save(rows, false);
       expect(fingerprint(await transfer.read(false)),fingerprint(rows));
       expect(staff.get('t/s')!.roleName,roles.get('t/r')!.name);
+      expect(clock.get('t/p'),open);
+      expect(clock.get('t/c'),closed);
+      expect(clock.get('other/p')!.tenantId,'other');
+      final next=rows.map((r)=>r['id']=='p'?{...r,'body':closed.copyWith(id:'p').toJson()}:r).toList();
+      final extra={'id':'new','collection':'attendance','body':open.copyWith(id:'new').toJson()};
+      await expectLater(transfer.save([extra,...rows],false),throwsStateError);
+      expect(clock.containsKey('t/new'),isFalse);
+      await transfer.save([extra,...next],false);
+      expect(clock.get('t/p')!.checkOut,closed.checkOut);
+      await expectLater(transfer.save([extra,...rows],false),throwsStateError);
+      await clock.clear();
       await staff.clear();
       await roles.clear();
     });

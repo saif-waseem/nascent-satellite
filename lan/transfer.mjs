@@ -18,14 +18,17 @@ export function transfer(store,module,records){
       const existing=rows();
       const ids=new Set();
       const put=db.prepare('INSERT OR REPLACE INTO documents(collection,id,body) VALUES(?,?,?)');
-      for(const {collection,id,body} of records){
+      // Close existing punches before importing later clock-ins from the same employee.
+      const open=r=>Number(r.collection==='attendance' && r.body?.checkOut==null);
+      for(const {collection,id,body} of [...records].sort((a,b)=>open(a)-open(b))){
         const key=JSON.stringify([collection,id]);
         if(!allowed.includes(collection)||!id||body.id!==id||body.tenantId!==store.tenant||ids.has(key))throw Error('Invalid record');
         ids.add(key);
         const prior=db.prepare('SELECT body FROM documents WHERE collection=? AND id=?').get(collection,id);
-        if(prior && !isDeepStrictEqual(JSON.parse(prior.body),body))throw Error('Conflicting record '+id);
-        if(collection==='attendance')store.validateAttendance(id,body,null,true);
-        if(!prior)put.run(collection,id,JSON.stringify(body));
+        const changed=prior && !isDeepStrictEqual(JSON.parse(prior.body),body);
+        if(changed && collection!=='attendance')throw Error('Conflicting record '+id);
+        if(collection==='attendance')store.validateAttendance(id,body,changed?JSON.parse(prior.body):null,!changed);
+        if(!prior || changed)put.run(collection,id,JSON.stringify(body));
         const n=Number(collection==='sales'?body.receiptNumber:collection==='contracts'?body.contractNumber:0);
         if(Number.isSafeInteger(n)&&n>0)db.prepare('INSERT INTO sequences VALUES(?,?) ON CONFLICT(collection) DO UPDATE SET number=max(number,excluded.number)').run(collection,n);
       }

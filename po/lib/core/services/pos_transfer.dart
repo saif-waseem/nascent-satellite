@@ -10,6 +10,7 @@ import 'local_db_service.dart';
 import 'firebase_rest_auth_service.dart';
 import 'firestore_rest_service.dart';
 import 'previous_ledger.dart';
+import '../../features/staff/data/attendance_repository.dart';
 
 class PosTransfer extends TransferData {
   final WidgetRef ref;
@@ -25,6 +26,7 @@ class PosTransfer extends TransferData {
     'expenses': 'expenses',
     'staff': 'staff',
     'roles': 'roles',
+    'attendance':'attendance',
   };
   @override
   Future<void> checkPending() async {
@@ -43,9 +45,16 @@ class PosTransfer extends TransferData {
       for (final row in insert ?? <RecordMap>[]) {
         if (row['collection'] != name) continue;
         final id = row['id'] as String;
-        final key = const {'categories', 'staff', 'roles'}.contains(name) ? '$tenant/$id' : id;
-        if (!box.containsKey(key))
+        final key = const {'categories', 'staff', 'roles', 'attendance'}.contains(name) ? '$tenant/$id' : id;
+        if (name=='attendance' && box.containsKey(key)) {
+          final current = box.get(key) as AttendanceModel;
+          if (!completesAttendance({'collection':name,'id':id,'body':current.toJson()},row)) {
+            throw StateError('تغيّر سجل الدوام أثناء النقل. أعد المعاينة');
+          }
+        }
+        if (!box.containsKey(key) || name=='attendance') {
           await box.put(key, decode(Map<String, dynamic>.from(row['body'])));
+        }
       }
       if (insert != null) await box.flush();
       for (final key in box.keys) {
@@ -78,6 +87,7 @@ class PosTransfer extends TransferData {
     await collect<ExpenseModel>('expenses', ExpenseModel.fromJson);
     await collect<PosRoleModel>('roles', PosRoleModel.fromJson);
     await collect<StaffMemberModel>('staff', StaffMemberModel.fromJson);
+    await collect<AttendanceModel>('attendance',(r)=>AttendanceRepository.decode(tenant,r));
     final debts = LocalDbService.getBox<String>('debt_history');
     for (final row in insert ?? <RecordMap>[]) {
       if (row['collection'] != 'debts') continue;
@@ -104,7 +114,7 @@ class PosTransfer extends TransferData {
     final rest = ref.read(firestoreRestServiceProvider);
     final rows = <RecordMap>[];
     for (final e in names.entries) {
-      final docs = const {'staff','roles'}.contains(e.key)
+      final docs = const {'staff','roles','attendance'}.contains(e.key)
           ? await DeviceSeat.staffRows(tenant,e.key)
           : await rest.fetchTransferRows(e.value, tenant);
       for (final doc in docs) {
@@ -119,6 +129,7 @@ class PosTransfer extends TransferData {
           'expenses' => ExpenseModel.fromJson(doc),
           'staff' => StaffMemberModel.fromJson(doc),
           'roles' => PosRoleModel.fromJson(doc),
+          'attendance' => AttendanceRepository.decode(tenant,doc),
           _ => throw StateError('سجل غير مدعوم'),
         };
         rows.add({
@@ -176,28 +187,44 @@ class PosTransfer extends TransferData {
     final incoming = {
       for (final row in rows) (row['collection'], row['id']): row,
     };
+    if(incoming.length!=rows.length)throw StateError('راجع السجلات المتكررة قبل النقل');
     for (final row in target) {
-      final other = incoming.remove((row['collection'], row['id']));
+      final key = (row['collection'], row['id']);
+      if (completesAttendance(row,incoming[key])) continue;
+      final other = incoming.remove(key);
       if (other == null || canonical(other) != canonical(row))
         throw StateError(
           'تعارض في ${row['collection']} · ${row['id']}. راجع السجل قبل النقل',
         );
     }
+    final openStaff=<String>{};
     for (final r in rows) {
+      if (r['collection']=='attendance') {
+        final record=AttendanceRepository.decode(tenant,Map<String,dynamic>.from(r['body']));
+        if(record.checkOut==null && !openStaff.add(record.staffId)) {
+          throw StateError('يوجد حضور مفتوح متكرر للموظف نفسه');
+        }
+      }
       if ((r['collection'] != 'debts' && !names.containsKey(r['collection'])) ||
           r['body']['tenantId'] != tenant ||
           r['id'] != r['body']['id'])
         throw StateError('راجع السجلات غير المتوافقة قبل النقل');
     }
+    // Apply closures before new open punches for the same employee.
+    bool open(RecordMap r) => r['collection']=='attendance' && r['body']['checkOut']==null;
+    final ordered = [
+      ...rows.where((r)=>!open(r)),
+      ...rows.where(open),
+    ];
     if (!cloud) {
-      await local(insert: incoming.values.toList());
+      await local(insert: ordered.where((r)=>incoming.containsKey((r['collection'],r['id']))).toList());
       return;
     }
     final sqlIds = {
       for (final p in await ProductCatalog.read(tenant)) ('products', p.id),
       for (final c in await CategoryCatalog.read(tenant)) ('categories', c.id),
     };
-    for (final row in rows) {
+    for (final row in ordered) {
       final name = row['collection'];
       final body = Map<String, dynamic>.from(row['body']);
       final id = row['id'];
@@ -213,7 +240,7 @@ class PosTransfer extends TransferData {
             throw StateError('حركة بلا حساب');
           path = "${body['collection']}/${body['account']}/transactions/$id";
         }
-        if (name == 'staff' || name == 'roles') {
+        if (name == 'staff' || name == 'roles' || name == 'attendance') {
           final result = await DeviceSeat.staff(tenant, {
             'op':'import','table':name,'id':id,'row':body,
           });

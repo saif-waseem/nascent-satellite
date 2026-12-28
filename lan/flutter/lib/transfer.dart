@@ -29,6 +29,17 @@ String canonical(dynamic value) {
   return jsonEncode(value);
 }
 
+// A shop returning to a previous tier may have closed a formerly open punch.
+// Only the check-out may differ, and only in the forward direction.
+bool completesAttendance(RecordMap prior, RecordMap? next) {
+  if (prior['collection']!='attendance'|| next==null ||
+      prior['body']['checkOut']!=null || next['body']['checkOut']==null) return false;
+  final finish = DateTime.tryParse(next['body']['checkOut'].toString());
+  final start = DateTime.tryParse(prior['body']['checkIn'].toString());
+  if (start==null || finish==null || finish.isBefore(start)) return false;
+  return canonical({...prior,'body':{...prior['body'],'checkOut':next['body']['checkOut']}})==canonical(next);
+}
+
 String fingerprint(Rows rows) {
   final hashes =
       rows
@@ -190,8 +201,8 @@ class _TransferPageState extends State<TransferPage> {
         for (final row in await read('D')) (row['collection'], row['id']): row,
       };
       for (final row in local) {
-        if (canonical(cloud[(row['collection'], row['id'])]) !=
-            canonical(row)) {
+        final remote=cloud[(row['collection'], row['id'])];
+        if (canonical(remote) != canonical(row) && !completesAttendance(row,remote)) {
           throw StateError(
             'يوجد سجل محلي غير مطابق للسحابة: ${row['collection']} · ${row['id']}. راجع المزامنة قبل النقل.',
           );
@@ -337,6 +348,7 @@ class _TransferPageState extends State<TransferPage> {
       'expenses': 'المصروفات',
       'staff': 'الموظفون',
       'roles': 'أدوار الموظفين',
+      'attendance': 'الحضور والانصراف',
       'contracts': 'العقود',
     };
     final counts = <String, int>{};

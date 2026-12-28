@@ -34,3 +34,11 @@ for(const [message,want,reason] of [
   }finally{globalThis.fetch=savedFetch;console.error=savedError;}
  });
 }
+
+Deno.test('a device cannot waive waiting for its peers',async()=>{
+ for (const [action,status] of [['transfer',400],['manageTransfer',403]] as const){
+  const result=await handler(new Request("https://test.invalid",{method:"POST",body:JSON.stringify({
+   action,tenant:'shop',module:'pos',device:'1'.repeat(64),op:'waive',id:'job',confirmed:true})}));
+  if(result.status!==status)throw Error('owner authorization missing');
+ }
+});

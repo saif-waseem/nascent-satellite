@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS license_private.transfers(
  completed_at timestamptz, retain_until timestamptz,
  FOREIGN KEY(tenant,module) REFERENCES license_private.plans(tenant,module)
 );
+ALTER TABLE license_private.transfers ADD COLUMN IF NOT EXISTS wait_waived boolean NOT NULL DEFAULT false;
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_transition ON license_private.transfers(tenant,module) WHERE completed_at IS NULL;
 CREATE TABLE IF NOT EXISTS license_private.transfer_chunks(
  transfer_id uuid REFERENCES license_private.transfers(id) ON DELETE CASCADE,
@@ -78,10 +79,18 @@ BEGIN
    RETURN jsonb_build_object('pending',job.id IS NOT NULL,'id',job.id,'target',job.target,
      'requestedCapacity',job.capacity,'tier',plan.tier,'capacity',plan.capacity,
      'active',plan.active,'expiry',plan.expiry) || CASE WHEN job.id IS NULL THEN '{}'::jsonb
-     ELSE jsonb_build_object('remaining',remaining,'claimed',job.selected IS NOT NULL,'devices',devices) END;
+     ELSE jsonb_build_object('remaining',remaining,'claimed',job.selected IS NOT NULL,'waived',job.wait_waived,'devices',devices) END;
  END IF;
  IF job.id IS NULL THEN RETURN jsonb_build_object('pending',false); END IF;
  IF op NOT IN ('begin','status') AND job.id::text IS DISTINCT FROM p_input->>'id' THEN RETURN jsonb_build_object('error','stale'); END IF;
+ IF op='waive' THEN
+   IF p_device_hash IS NOT NULL OR p_input->'confirmed' IS DISTINCT FROM 'true'::jsonb
+      OR job.selected IS NOT NULL OR plan.tier<>job.source THEN
+     RETURN jsonb_build_object('error','denied');
+   END IF;
+   UPDATE license_private.transfers SET wait_waived=true WHERE id=job.id;
+   RETURN jsonb_build_object('pending',true,'waived',true,'id',job.id);
+ END IF;
  IF op='cancel' AND p_device_hash IS NULL THEN
    IF job.selected IS NOT NULL THEN RETURN jsonb_build_object('error','claimed'); END IF;
    DELETE FROM license_private.transfers WHERE id=job.id;
@@ -93,6 +102,14 @@ BEGIN
  END IF;
  SELECT count(*) INTO remaining FROM license_private.devices d WHERE d.tenant=p_tenant AND d.module=p_module AND NOT d.revoked
    AND NOT EXISTS(SELECT 1 FROM license_private.transfer_ready r WHERE r.transfer_id=job.id AND r.device_hash=d.device_hash);
+ -- The owner waives waiting for OTHER devices only. Never fabricate a ready record.
+ IF job.wait_waived AND p_device_hash IS NOT NULL THEN
+   IF EXISTS(SELECT 1 FROM license_private.transfer_ready WHERE transfer_id=job.id AND device_hash=p_device_hash) THEN
+     remaining:=0;
+   ELSIF op='select' THEN
+     RETURN jsonb_build_object('error','not_ready');
+   END IF;
+ END IF;
  IF op='select' AND p_device_hash IS NOT NULL AND remaining=0 AND job.selected IS NULL THEN
    UPDATE license_private.transfers SET selected=p_device_hash WHERE id=job.id RETURNING * INTO job;
  END IF;
@@ -119,7 +136,7 @@ BEGIN
    RETURN jsonb_build_object('pending',false,'completed',true,'retainUntil',job.retain_until);
  END IF;
  RETURN jsonb_build_object('pending',true,'id',job.id,'source',job.source,'target',job.target,'remaining',remaining,
-   'selected',job.selected=p_device_hash,'claimed',job.selected IS NOT NULL,
+   'waived',job.wait_waived,'selected',job.selected=p_device_hash,'claimed',job.selected IS NOT NULL,
    'ready',exists(SELECT 1 FROM license_private.transfer_ready WHERE transfer_id=job.id AND device_hash=p_device_hash));
 END $$;
 REVOKE ALL ON FUNCTION public.gd_transfer(text,text,text,jsonb) FROM PUBLIC,anon,authenticated;

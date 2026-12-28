@@ -45,7 +45,7 @@ Deno.serve(async req=>{
       const user=identity.ok?(await identity.json()).users?.[0]:null;
       if(!user?.localId||user.disabled||(owner ? user.localId!==owner : await rpc('gd_is_license_owner',{p_uid:user.localId})!==true))return response(403,{error:'Super admin required'});
       if(d.action==='manageTransfer'){
-        if(!['status','begin','cancel','archives','download'].includes(d.op))return response(400,{error:'Invalid operation'});
+        if(!['status','begin','cancel','waive','archives','download'].includes(d.op))return response(400,{error:'Invalid operation'});
         return response(200,await rpc('gd_transfer',{...base,p_device_hash:null,p_input:d}));
       }
       const hash=await codeHash();

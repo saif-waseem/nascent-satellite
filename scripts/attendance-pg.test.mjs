@@ -98,3 +98,25 @@ test('owner sees pending seats only for this shop and cannot cancel a claimed tr
   assert.equal((await cmd({op:'cancel',id})).error,'claimed');
   assert.equal((await status()).pending,true);
 });
+
+test('only owner can waive waiting, still needs one checked mover and verified finish',async t=>{
+  const {db}=await fixture();t.after(()=>db.close());
+  const call=async (payload,seat=null)=>(await db.query("select public.gd_transfer('local','pos',$1,$2::jsonb) as result",[seat,JSON.stringify(payload)])).rows[0].result;
+  await db.exec("select public.gd_device_seat('local','pos','two','sample')");
+  const {id}=await call({op:'begin',target:'D',capacity:2});
+  const waive={op:'waive',id,confirmed:true};
+  assert.equal((await call(waive,'one')).error,'denied');
+  assert.equal((await call({...waive,id:'old'})).error,'stale');
+  assert.equal((await call({op:'waive',id})).error,'denied');
+  assert.equal((await call(waive)).waived,true);
+  assert.equal((await call({op:'select',id},'one')).error,'not_ready');
+  assert.equal((await call({op:'ready',id},'one')).remaining,0);
+  assert.equal((await call({op:'status'})).remaining,1);
+  assert.equal((await call({op:'status'},'two')).ready,false);
+  assert.equal((await call({op:'select',id},'one')).selected,true);
+  assert.equal((await call({op:'finish',id},'one')).error,'unverified');
+  assert.equal((await call({op:'finish',id,verified:true},'two')).error,'wait');
+  assert.equal((await call({op:'finish',id,verified:true},'one')).completed,true);
+  assert.equal((await call({op:'status'})).tier,'D');
+  assert.equal((await call({op:'begin',target:'B',capacity:2})).remaining,2);
+});

@@ -19,6 +19,37 @@ void main() {
     );
     expect(() => OrderAlerts.field(''), throwsArgumentError);
   });
+  test(
+    'retry missing and rejected registrations until Android confirms',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      const channel = MethodChannel('gd/orders');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final replies = <bool?>[null, false, true];
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'clear') return true;
+        return replies.removeAt(0);
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        debugDefaultTargetPlatformOverride = null;
+      });
+      for (var attempt = 0; attempt < 4; attempt++) {
+        await OrderAlerts.watch('shop', 'shop_1');
+        expect(calls.length, attempt < 3 ? attempt + 1 : 3);
+      }
+      expect(replies, isEmpty);
+      for (final call in calls) {
+        expect(call.method, 'watch');
+        expect(call.arguments['field'], OrderAlerts.field('shop', 'shop_1'));
+      }
+      await OrderAlerts.watch('');
+      expect(calls.last.method, 'clear');
+    },
+  );
   test('switch and logout rebind once, then cancel', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     const channel = MethodChannel('gd/orders');
@@ -27,7 +58,7 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (c) async {
       calls.add(c);
-      return null;
+      return true;
     });
     addTearDown(() {
       messenger.setMockMethodCallHandler(channel, null);

@@ -11,7 +11,6 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_models/shared_models.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import '../../../../core/services/local_db_service.dart';
 import '../../../../core/services/cars_supabase_service.dart';
 
@@ -41,7 +40,7 @@ class CarTransfer extends TransferData{
     if(tier=='D')await FirebaseFirestore.instance.waitForPendingWrites().timeout(const Duration(seconds:20));
   }
   @override Future<Rows> read(bool cloud)async{
-    final contracts=cloud?await Future.wait((await remote.get(const GetOptions(source:Source.server))).docs.map((doc)=>repo._fromRemote({...doc.data(),'id':doc.id}))):repo.getLocalContracts(tenant);
+    final contracts=cloud?await Future.wait((await remote.where('tenantId',isEqualTo:tenant).get(const GetOptions(source:Source.server))).docs.map((doc)=>repo._fromRemote({...doc.data(),'id':doc.id}))):repo.getLocalContracts(tenant);
     final rows=<RecordMap>[];
     for(final c in contracts){
       if(c.tenantId!=tenant)throw StateError('عقد من متجر آخر');
@@ -121,6 +120,13 @@ class CarContractsRepository {
     return CarContractModel.fromJson(data);
   }
 
+  void _guard(String tenant, String id, String sourceTenant) {
+    if (tenant.isEmpty || id.isEmpty || id.contains('/') ||
+        sourceTenant != tenant || (_box.get(id)?.tenantId ?? tenant) != tenant) {
+      throw StateError('تعذّر التحقق من ملكية العقد لهذا المتجر');
+    }
+  }
+
   TenantModel _licensed(String id) {
     final shop=LocalDbService.getBox<TenantModel>('tenants').get(id);
     if(shop==null || !shop.hasActiveCarsSubscription) throw StateError('يتطلب اشتراك عقود سيارات فعّال');
@@ -150,7 +156,8 @@ class CarContractsRepository {
       final contracts = await _supabase.getContracts(tenantId);
       if (contracts.isNotEmpty) {
         for (final contract in contracts) {
-          _box.put(contract.id, contract);
+          _guard(tenantId, contract.id, contract.tenantId);
+          await _box.put(contract.id, contract);
         }
       }
     } catch (e) {
@@ -164,21 +171,31 @@ class CarContractsRepository {
           .collection('tenants')
           .doc(tenantId)
           .collection('car_contracts')
-          .orderBy('createdAt', descending: true)
+          .where('tenantId', isEqualTo: tenantId)
           .snapshots()
           .listen((snapshot) async {
         for (final doc in snapshot.docs) {
-          final data = {'id': doc.id, ...doc.data()};
-          final contract = await _fromRemote(data);
-          _box.put(contract.id, contract);
+          try {
+            final data = {...doc.data(), 'id': doc.id};
+            if (data['tenantId'] != tenantId) continue;
+            _guard(tenantId, doc.id, tenantId);
+            final contract = await _fromRemote(data);
+            _guard(tenantId, contract.id, contract.tenantId);
+            await _box.put(contract.id, contract);
+          } catch (_) {
+            debugPrint('Skipped invalid contract during Firestore sync');
+          }
         }
       }, onError: (e) => debugPrint('Firestore fallback sync note: $e'));
-    } catch (_) {}
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Save contract locally first, then sync to cloud
   Future<CarContractModel?> saveContract(String tenantId, CarContractModel contract) async {
     final shop = _licensed(tenantId);
+    _guard(tenantId, contract.id, contract.tenantId);
     if (shop.usesCarsLanMaster) {
       final lan = await LanSession.open(tenantId, 'cars');
       final result = await lan.submit(id: lan.newId(), writes: [lan.write('contracts',contract.id,await _encodeContract(contract))]);
@@ -215,6 +232,9 @@ class CarContractsRepository {
     final shop = _licensed(tenantId);
     if (!shop.isCarsExcelAllowed) throw StateError('الاستيراد غير متاح في هذه الباقة');
     if (contracts.isEmpty) return 0;
+    for (final c in contracts) {
+      _guard(tenantId, c.id, c.tenantId);
+    }
 
     if (shop.usesCarsLanMaster) {
       final lan = await LanSession.open(tenantId, 'cars');
@@ -260,6 +280,7 @@ class CarContractsRepository {
   /// Delete contract
   Future<void> deleteContract(String tenantId, String contractId) async {
     final shop = _licensed(tenantId);
+    _guard(tenantId, contractId, tenantId);
     if (shop.usesCarsLanMaster) {
       final lan = await LanSession.open(tenantId, 'cars');
       final result=await lan.submit(id:lan.newId(),writes:[lan.write('contracts',contractId,null)]);
@@ -272,7 +293,7 @@ class CarContractsRepository {
 
     // Supabase
     try {
-      await _supabase.deleteContract(contractId);
+      await _supabase.deleteContract(tenantId, contractId);
     } catch (e) {
       debugPrint('Supabase delete contract error: $e');
     }

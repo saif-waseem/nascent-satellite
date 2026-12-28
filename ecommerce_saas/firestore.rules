@@ -76,6 +76,8 @@ service cloud.firestore {
           request.resource.data.get('tenantId',shop) == shop;
       }
       match /car_contracts/{id} {
+        // Tier transfer checks the new ID in a transaction before creating it.
+        allow get: if member(shop,['cars']) && resource == null;
         allow read, delete: if member(shop,['cars']) && resource.data.tenantId == shop;
         allow create: if member(shop,['cars']) && request.resource.data.tenantId == shop;
         allow update: if member(shop,['cars']) && resource.data.tenantId == shop && unchangedShop();

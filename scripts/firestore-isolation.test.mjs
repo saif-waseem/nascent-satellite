@@ -111,6 +111,12 @@ test('two independent shops on Firestore',async t=>{
    await assertSucceeds(read(admin,'tenants/'+A+'/warehouses/local'));
    await assertFails(read(admin,'tenants/'+B+'/warehouses/local'));
    await assertSucceeds(read(cars,'tenants/'+A+'/car_contracts/1'));
+   assert.equal((await read(cars,'tenants/'+A+'/car_contracts/not-yet-created')).exists(),false);
+   await assertFails(read(cars,'tenants/'+B+'/car_contracts/not-yet-created'));
+   await assertSucceeds(scoped(cars,'tenants/'+A+'/car_contracts',A));
+   await assertFails(scoped(cars,'tenants/'+B+'/car_contracts',B));
+   await assertSucceeds(scoped(admin,'customers/a/transactions',A));
+   await assertFails(scoped(admin,'customers/b/transactions',B));
    await assertFails(read(cars,'tenants/'+B+'/car_contracts/1'));
    await assertFails(put(cars,'tenants/'+A+'/car_contracts/2',theirs));
    await assertFails(put(cars,'tenants/'+B+'/car_contracts/2',mine));

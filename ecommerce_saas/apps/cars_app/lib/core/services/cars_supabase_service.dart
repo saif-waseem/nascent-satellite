@@ -133,12 +133,12 @@ class CarsSupabaseService {
   }
 
   /// Delete contract by ID from Supabase
-  Future<bool> deleteContract(String contractId) async {
+  Future<bool> deleteContract(String tenantId, String contractId) async {
     final c = client;
     if (c == null) return false;
 
     try {
-      await c.from('car_contracts').delete().eq('id', contractId);
+      await c.from('car_contracts').delete().eq('tenant_id', tenantId).eq('id', contractId);
       return true;
     } catch (e) {
       debugPrint('CarsSupabaseService.deleteContract error: $e');

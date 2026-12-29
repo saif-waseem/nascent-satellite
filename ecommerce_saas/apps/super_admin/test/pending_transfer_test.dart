@@ -32,7 +32,12 @@ class Plans extends LicenseGateway {
   @override
   Future<PlanStatus> manage(String id, String module, PlanStatus input) async {
     actions.add(input);
+    if(input['op']=='assign'){
+      state['devices']=[{'label':input['label'],'mover':true}];
+      return {'assigned':true};
+    }
     if (input['op'] == 'waive') {
+      state['automatic']=true;
       state['waived'] = true;
       return {...state};
     }
@@ -152,7 +157,11 @@ void main() {
         'confirmed': true,
         'automatic': true,
       });
-      expect(find.textContaining('تم تجاوز انتظار'), findsOneWidget);
+      expect(find.textContaining('لم يُحدّد جهاز النقل الصحيح'),findsOneWidget);
+      await tap('رمز الجهاز DCBA1234');
+      await tap('اعتماد جهاز النقل');
+      expect(api.actions.last['op'],'assign');
+      expect(find.text('جهاز النقل'),findsOneWidget);
       expect(find.text('المتابعة دون انتظار باقي الأجهزة'), findsNothing);
       api.actions.clear();
       await tap('إلغاء طلب النقل');

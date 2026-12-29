@@ -180,6 +180,39 @@ class SubscriptionDialog extends HookConsumerWidget {
       }
     }
 
+    Future<void> chooseMover(String label)async{
+      final snapshot=published.value;
+      if(busy.value||snapshot?['automatic']!=true||snapshot?['claimed']==true)return;
+      final id=snapshot?['id'];
+      if(id is! String)return;
+      busy.value=true;
+      try {
+        final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+          scrollable:true,
+          title:const Text('تحديد جهاز النقل'),
+          content:Text('استخدم الجهاز $label لمتجر ${tenant.name} فقط إذا كان يحمل البيانات المطلوبة. عند النقل من الشبكة اختر الحاسبة الرئيسية. يبدأ النقل عند اتصال الجهاز دون تأكيد من المشترك.'),
+          actions:[
+            TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('رجوع')),
+            FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('اعتماد جهاز النقل')),
+          ],
+        ));
+        if(yes!=true||!context.mounted)return;
+        final service=ref.read(superAdminFirestoreServiceProvider);
+        await service.gateway!.manage(tenant.id,m,{'op':'assign','id':id,'label':label,'confirmed':true});
+        final fresh=await statusFor(m);
+        if(!context.mounted)return;
+        published.value=fresh;
+        if(fresh['id']==id && (fresh['devices'] as List?)?.any((d)=>d['mover']==true&&d['label']==label)==true){
+          info('تم تحديد جهاز النقل. لا يحتاج المشترك إلى تأكيد.');
+        } else {
+          info('تغيّرت حالة النقل. راجع آخر تحديث.',true);
+        }
+      } catch(_){
+        info('تعذّر تأكيد الجهاز. حدّث الحالة قبل إعادة المحاولة.',true);
+      } finally {
+        if(context.mounted)busy.value=false;
+      }
+    }
     Future<void> reviewTransfer({bool cancel = false, bool waive = false}) async {
       if (busy.value || store) return;
       final shown = published.value;
@@ -219,7 +252,7 @@ class SubscriptionDialog extends HookConsumerWidget {
         if (!context.mounted) return;
         published.value = state;
         if (state['pending'] == true) {
-          info(state['waived']==true ? 'أكمل من الجهاز الذي يحوي البيانات.' : state['remaining']==0 ? 'تم الفحص. تابع المعاينة على الجهاز الرئيسي.' : 'راجع شاشة النقل على الأجهزة المتاحة.');
+          info(state['automatic']==true ? 'يتولى جهاز النقل الفحص تلقائياً.' : state['waived']==true ? 'أكمل من الجهاز الذي يحوي البيانات.' : state['remaining']==0 ? 'تم الفحص. تابع المعاينة على الجهاز الرئيسي.' : 'راجع شاشة النقل على الأجهزة المتاحة.');
           return;
         }
         await service.reconcileTransfer(tenant.id,m);
@@ -656,6 +689,8 @@ class SubscriptionDialog extends HookConsumerWidget {
                                 style:Theme.of(context).textTheme.titleMedium),
                               if(remote['requestedCapacity'] != null)
                                 Text("حد الأجهزة المطلوب ${remote['requestedCapacity']==-1?'بلا حد':remote['requestedCapacity']}"),
+                              if(counters?['attention']==true)
+                                Text('توقّف النقل قبل الاعتماد. راجع اتصال جهاز النقل ومصدر البيانات والتعارضات عليه. ما زالت الباقة السابقة محفوظة.',style:TextStyle(color:Theme.of(context).colorScheme.error)),
                               if(total>0) ...[
                                 Text('آخر تحديث مؤكد من الجهاز • ${counters['at']?.toString().split('.').first ?? ''} UTC'),
                                 LinearProgressIndicator(value:(savedCount+matched)/total),
@@ -669,12 +704,18 @@ class SubscriptionDialog extends HookConsumerWidget {
                                     contentPadding:EdgeInsets.zero,
                                     leading:Icon(d['ready']==true ? Icons.check_circle : Icons.schedule),
                                     title:Text("رمز الجهاز ${d['label']}"),
-                                    subtitle:Text(d['ready']==true?'تم الفحص':'بانتظار الفحص'),
+                                    subtitle:Text(remote['automatic']==true
+                                        ? d['mover']==true ? 'جهاز النقل' : 'لا يحتاج إلى تأكيد'
+                                        : d['ready']==true?'تم الفحص':'بانتظار الفحص'),
+                                    onTap:remote['automatic']==true && remote['claimed']!=true && d['mover']!=true
+                                      ? ()=>chooseMover(d['label']) : null,
                                   ),
                               const SizedBox(height:8),
-                              if(remote['waived']==true)
+                              if(remote['automatic']==true)
+                                Text(remote['claimed']==true ? 'يتولى الجهاز المحدد النقل. لا يلزم تأكيد من المشترك.' : 'إذا لم يُحدّد جهاز النقل الصحيح تلقائياً، اضغط على رمز الجهاز الذي يحمل البيانات.'),
+                              if(remote['automatic']!=true && remote['waived']==true)
                                 const Text('تم تجاوز انتظار باقي الأجهزة. يبدأ النقل تلقائياً عند فتح التطبيق على الرئيسية المعروفة. إذا تعذر تحديد المصدر اختر الجهاز الذي يحمل البيانات.')
-                              else ...[
+                              else if(remote['automatic']!=true) ...[
                               if(remote['claimed']!=true && remote['remaining']!=0)
                                 OutlinedButton(onPressed:()=>reviewTransfer(waive:true),
                                   child:const Text('المتابعة دون انتظار باقي الأجهزة')),

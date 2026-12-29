@@ -85,7 +85,7 @@ test('owner sees pending seats only for this shop and cannot cancel a claimed tr
   assert.equal(waiting.remaining,1);
   assert.equal(waiting.devices.length,1);
   const [seat]=waiting.devices;
-  assert.deepEqual(Object.keys(seat).sort(),['label','ready','registeredAt']);
+  assert.deepEqual(Object.keys(seat).sort(),['label','mover','ready','registeredAt']);
   assert.equal(seat.label,createHash('sha256').update('gd-label-v1|local|pos|one').digest('hex').slice(0,8).toUpperCase());
   assert.equal(seat.ready,false);
   assert.equal((await cmd({op:'status'},'one')).devices,undefined);
@@ -136,4 +136,28 @@ test('automatic plan saves, direct LAN cutover and selected-device counts',async
  assert.equal((await call(progress,'one')).recorded,true);
  assert.equal((await call({op:'status'})).progress.saved,3);
  assert.equal((await call({op:'status'})).tier,'C_MONTHLY');
+});
+
+test('automatic transfer accepts only the owner-designated seat and no peer confirmation', async t=>{
+ const {db}=await fixture();t.after(()=>db.close());
+ const call=async(input,seat=null)=>(await db.query("select public.gd_transfer('local','pos',$1,$2::jsonb) result",[seat,JSON.stringify(input)])).rows[0].result;
+ await db.exec("select public.gd_device_seat('local','pos','two','sample')");
+ const {id}=await call({op:'begin',target:'D',automatic:true,capacity:2});
+ const label=(await call({op:'status'})).devices.find(d=>d.label==='DA93D560').label;
+ const assign={op:'assign',id,confirmed:true,label};
+ assert.equal((await call(assign,'one')).error,'denied');
+ assert.equal((await call({...assign,id:'other'})).error,'stale');
+ assert.equal((await call({...assign,label:'bad'})).error,'unknown_device');
+ assert.equal((await call({op:'select',id},'two')).error,'not_mover');
+ assert.equal((await call(assign)).assigned,true);
+ assert.equal((await call({op:'status'})).devices.filter(d=>d.mover).length,1);
+ assert.equal((await call({op:'status'},'one')).autoMover,true);
+ assert.equal((await call({op:'ready',id},'two')).error,'not_mover');
+ assert.equal((await call({op:'attention',id},'two')).error,'denied');
+ assert.equal((await call({op:'attention',id},'one')).recorded,true);
+ assert.equal((await call({op:'status'})).progress.attention,true);
+ assert.equal((await call({op:'ready',id},'one')).remaining,0);
+ assert.equal((await call({op:'select',id},'one')).selected,true);
+ assert.equal((await call(assign)).error,'denied');
+ assert.equal((await call({op:'finish',id,verified:true},'one')).completed,true);
 });

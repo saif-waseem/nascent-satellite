@@ -24,13 +24,25 @@ test('release gate: unaffiliated readers must not see private sales rows',async 
   await db.exec(`insert into customers(id,tenant_id,name) values ('x','b','synthetic');
      insert into orders(id,tenant_id,order_number) values ('y','b','1');
      insert into sales_invoices(id,tenant_id,invoice_number) values ('z','b','1');`);
-  // Local specification, not a migration. Only the fixture owner sets the
-  // role mapping. Production needs verified tenant/role claims per request.
   if(!process.env.GD_TEST_LEGACY) {
-    await db.exec("CREATE ROLE member_b; GRANT authenticated TO member_b;");
-    for(const name of tables){
-      await db.exec("CREATE POLICY local_guard ON "+name+
-        " AS RESTRICTIVE FOR SELECT TO public USING(current_user='member_b' AND tenant_id='b');");
+    // Only this in-memory fixture simulates PostgREST's authenticated subject.
+    await db.exec(`create schema auth;
+      create table auth.users(id uuid primary key);
+      create function auth.uid() returns uuid language sql stable as $$
+        select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+      grant usage on schema auth to authenticated;
+      insert into auth.users values('00000000-0000-0000-0000-000000000001'),
+        ('00000000-0000-0000-0000-000000000002');
+      grant insert,update,delete on customers,orders,sales_invoices to anon,authenticated;
+      alter role service_role bypassrls;
+      grant select on customers,orders,sales_invoices to service_role;
+      set gd.staging_private_ledger='isolated-fixture';`);
+    await db.exec(sql('STAGING_PRIVATE_LEDGER'));
+    await db.exec(sql('STAGING_PRIVATE_LEDGER'));
+    for(const name of tables) {
+      await db.exec(`insert into gd_ledger_private.membership values
+       ('00000000-0000-0000-0000-000000000001','b','${name}',true),
+       ('00000000-0000-0000-0000-000000000002','a','${name}',false);`);
     }
   }
   const failed=[];
@@ -41,11 +53,31 @@ test('release gate: unaffiliated readers must not see private sales rows',async 
     }
     await db.exec('RESET ROLE');
   }
-  if(!process.env.GD_TEST_LEGACY){
-    await db.exec("insert into customers(id,tenant_id,name) values ('a1','a','synthetic'); SET ROLE member_b;");
-    assert.deepEqual((await db.query("select id from customers")).rows,[{id:'x'}]);
-  }
   assert.deepEqual(failed,[],'Do not deploy this legacy schema while the private-read gate fails: '+failed.join(', '));
+  const subject=async n=>db.exec(`reset role;set request.jwt.claim.sub='00000000-0000-0000-0000-00000000000${n}';set role authenticated`);
+  const denied=async statement=>assert.rejects(db.exec(statement),e=>e.code==='42501');
+  for(const [name,field] of [['customers','name'],['orders','order_number'],['sales_invoices','invoice_number']]){
+    const add=(id,tenant)=>`insert into ${name}(id,tenant_id,${field}) values ('${id}','${tenant}','sample')`;
+    await db.exec('reset role;'+add('a1','a')+';set role anon');
+    await denied(add('bad','a'));
+    await subject(1);
+    await denied("update gd_ledger_private.membership set can_write=true");
+    assert.deepEqual((await db.query('select tenant_id from '+name)).rows,[{tenant_id:'b'}]);
+    await denied(add('bad','a'));
+    await db.exec(add('own','b'));
+    assert.equal((await db.query(`update ${name} set ${field}='ok' where id='own' returning id`)).rows.length,1);
+    assert.equal((await db.query(`delete from ${name} where tenant_id='a' returning id`)).rows.length,0);
+    await denied(`update ${name} set tenant_id='a' where id='own'`);
+    await subject(2);
+    assert.deepEqual((await db.query('select tenant_id from '+name)).rows,[{tenant_id:'a'}]);
+    assert.equal((await db.query(`update ${name} set ${field}='bad' returning id`)).rows.length,0);
+    await denied(add('bad','a'));
+    await db.exec(`reset role;insert into gd_ledger_private.membership values('00000000-0000-0000-0000-000000000001','a','${name}',true)`);
+    await subject(1);
+    await denied(`update ${name} set tenant_id='a' where id='own'`);
+    await db.exec(`delete from ${name} where id='own';reset role;set role service_role`);
+    assert.equal((await db.query('select * from '+name)).rows.length,2);
+  }
 });
 
 test('confirmed order RPC preserves quantity on replay, edit, rollback, cancellation and tenant mismatch',async t=>{

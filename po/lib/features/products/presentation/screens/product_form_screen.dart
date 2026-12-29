@@ -5,21 +5,21 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_models/shared_models.dart';
 import 'package:intl/intl.dart';
 import '../../data/product_repository.dart';
-import '../../../suppliers/data/supplier_repository.dart';
 import '../../../../core/providers/tenant_provider.dart';
 import '../providers/category_provider.dart';
 import '../../../../core/services/storage_service.dart';
-import '../../../../core/utils/printing_service.dart';
 import '../providers/product_settings_provider.dart';
 import '../../../reports/data/audit_repository.dart';
 import '../../../../core/providers/permissions_provider.dart';
 import '../../presentation/providers/product_providers.dart';
-import '../../../suppliers/presentation/providers/suppliers_provider.dart';
 import 'dart:async';
 import '../../../../core/widgets/smart_image.dart';
 import '../../../../core/widgets/barcode_scanner_dialog.dart';
 import 'package:flutter/foundation.dart';
 
+
+import 'category_management_screen.dart';
+part 'compact_product.dart';
 
 class ProductFormScreen extends HookConsumerWidget {
   final ProductModel? product;
@@ -53,6 +53,9 @@ class ProductFormScreen extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final isEditing = product != null;
     final tenantId = ref.watch(tenantIdProvider);
+    final prefs=ref.read(sharedPreferencesProvider);
+    final layoutKey='product.compact.$tenantId';
+    final compact=useState(prefs.getBool(layoutKey)??false);
     final archivalEnabled = ref.watch(productArchivalEnabledProvider);
 
     final nameController = useTextEditingController(text: product?.name ?? '');
@@ -89,7 +92,6 @@ class ProductFormScreen extends HookConsumerWidget {
     final isFeaturedDeal = useState(product?.isFeaturedDeal ?? false);
     final isDailyStarred = useState(product?.isDailyStarred ?? false);
 
-    final suppliersAsync = ref.watch(suppliersFutureProvider);
     final categoriesAsync = ref.watch(categoriesListProvider);
 
     final isCheckingBarcode = useState(false);
@@ -97,6 +99,9 @@ class ProductFormScreen extends HookConsumerWidget {
     final debounceTimer = useRef<Timer?>(null);
 
     void _checkBarcode(String barcode) {
+      debounceTimer.value?.cancel();
+      existingProductWithBarcode.value=null;
+      isCheckingBarcode.value=false;
       if (barcode.isEmpty || (isEditing && barcode == product?.barcode)) {
         existingProductWithBarcode.value = null;
         return;
@@ -108,13 +113,18 @@ class ProductFormScreen extends HookConsumerWidget {
         try {
           final repo = ref.read(productRepositoryProvider);
           final match = await repo.getProductByBarcode(tenantId, barcode);
+          if (!context.mounted || barcodeController.text!=barcode) return;
           if (match != null && match.id != product?.id) {
             existingProductWithBarcode.value = match;
           } else {
             existingProductWithBarcode.value = null;
           }
+        } catch (_) {
+          if (context.mounted && barcodeController.text==barcode) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تعذر فحص الباركود')));
+          }
         } finally {
-          isCheckingBarcode.value = false;
+          if (context.mounted && barcodeController.text==barcode) isCheckingBarcode.value = false;
         }
       });
     }
@@ -171,7 +181,19 @@ class ProductFormScreen extends HookConsumerWidget {
 
     void _handleSave() async {
       if (isLoading.value) return;
-      if (nameController.text.isEmpty) {
+      if (compact.value) {
+        final prices = [purchasePriceController, retailPriceController, wholesalePriceController];
+        final quantities = [if(variants.value.isEmpty) stockController, minStockController];
+        if(prices.any((field) {
+          final text=field.text.trim();
+          final value=double.tryParse(text);
+          return text.isNotEmpty && (value==null||!value.isFinite||value<0);
+        }) || quantities.any((field)=>field.text.trim().isNotEmpty && (int.tryParse(field.text.trim())??-1)<0)){
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('راجع الأسعار والكميات. يجب أن تكون الكمية عدداً صحيحاً غير سالب.')));
+          return;
+        }
+      }
+      if (nameController.text.trim().isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('يرجى إدخال اسم المنتج')));
         return;
       }
@@ -242,10 +264,50 @@ class ProductFormScreen extends HookConsumerWidget {
       } catch (e) {
         if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('خطأ: $e')));
       } finally {
-        isLoading.value = false;
+        if(context.mounted)isLoading.value = false;
       }
     }
 
+    if(compact.value){
+      final colorsOf=Theme.of(context).colorScheme;
+      return Scaffold(appBar:AppBar(title:Text(isEditing?'تعديل مادة':'تعريف مادة جديدة'),
+        actions:[TextButton.icon(onPressed:(){compact.value=false;prefs.setBool(layoutKey,false);},
+          icon:const Icon(Icons.view_agenda_outlined),label:const Text('العرض العادي'))]),
+        body:SafeArea(child:Column(children:[
+          Expanded(child:SingleChildScrollView(padding:const EdgeInsets.all(16),child:Center(child:ConstrainedBox(
+            constraints:const BoxConstraints(maxWidth:1000),
+            child:CompactProductFields(
+              name:nameController,barcode:barcodeController,category:categoryController,categories:categoriesAsync.value?.map((c)=>c.name).toList()??[],
+              cost:purchasePriceController,price:retailPriceController,wholesale:wholesalePriceController,unit:unitController,
+              stock:stockController,minimum:minStockController,description:descriptionController,originalId:product?.id,
+              quantityFromVariants:variants.value.isEmpty?null:variants.value.fold<int>(0,(n,v)=>n+v.stock),
+              checking:isCheckingBarcode.value,duplicate:existingProductWithBarcode.value?.name,
+              scan:()async{final result=await showDialog<String>(context:context,builder:(_)=>const BarcodeScannerDialog());
+                if(context.mounted&&result!=null&&result.isNotEmpty)barcodeController.text=result;},
+              manageCategories:()async{await Navigator.push(context,MaterialPageRoute(builder:(_)=>const CategoryManagementScreen()));
+                if(context.mounted)ref.invalidate(categoriesProvider);},
+              expiry:expiryDate.value,pickExpiry:()async{
+                final date=await showDatePicker(context:context,initialDate:expiryDate.value??DateTime.now(),
+                  firstDate:DateTime(1900),lastDate:DateTime(2200));
+                if(context.mounted&&date!=null)expiryDate.value=date;
+              },
+              extra:Column(children:[
+                ProductOptionValues(label:'الأصناف / الألوان',values:colors.value,enabled:useColors.value,
+                  onToggle:(v)=>useColors.value=v,onChange:(v)=>changeOption(true,v)),
+                ProductOptionValues(label:'الأحجام',values:sizes.value,enabled:useSizes.value,
+                  onToggle:(v)=>useSizes.value=v,onChange:(v)=>changeOption(false,v)),
+                TextButton.icon(icon:const Icon(Icons.add),label:const Text('إضافة صف للمخزون'),
+                  onPressed:()=>_showAddVariantDialog(context,variants,useColors.value,useSizes.value,colors,sizes)),
+                EntryInventoryTable(variants:variants.value,onEdit:(i)=>editEntryLocations(context,variants,i),
+                  onPrice:(i)=>editVariantPrice(context,variants,i),onRemove:(i)=>variants.value=List.of(variants.value)..removeAt(i)),
+                _buildImageGrid(images,tenantId,ref),_buildAdvancedOptions(isOffer,isFeaturedDeal,isDailyStarred)
+              ])))))),
+          Material(color:colorsOf.surfaceContainerLow,child:Padding(padding:const EdgeInsets.all(12),child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[
+            TextButton(onPressed:()=>Navigator.pop(context),child:const Text('إلغاء')),
+            const SizedBox(width:16),FilledButton.icon(icon:const Icon(Icons.save_outlined),onPressed:isLoading.value?null:_handleSave,
+              label:Text(isLoading.value?'جارٍ الحفظ':'حفظ المادة'))])))
+        ])));
+    }
     return Scaffold(
       backgroundColor: Colors.grey.shade100,
       appBar: AppBar(
@@ -253,6 +315,8 @@ class ProductFormScreen extends HookConsumerWidget {
         title: Text(isEditing ? 'تعديل: ${product?.name}' : 'منتج جديد'),
         centerTitle: true,
         actions: [
+          TextButton.icon(style:TextButton.styleFrom(foregroundColor:Colors.white),
+            onPressed:(){compact.value=true;prefs.setBool(layoutKey,true);},icon:const Icon(Icons.view_compact_outlined),label:const Text('مضغوط')),
           if (isEditing)
              IconButton(
                icon: const Icon(Icons.delete_forever, color: Colors.red),

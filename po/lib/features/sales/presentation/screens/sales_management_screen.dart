@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
-import 'package:uuid/uuid.dart';
 import 'package:shared_models/shared_models.dart' as sm;
 import 'return_exchange_screen.dart';
 import '../providers/sales_pos_provider.dart';
@@ -20,7 +19,6 @@ import '../../../../core/utils/printing_service.dart';
 import '../widgets/variant_picker_dialog.dart';
 import '../../../common/data/app_settings_repository.dart';
 import '../../../common/data/printer_settings_repository.dart';
-import '../../../settings/data/staff_repository.dart';
 import '../../../products/presentation/providers/product_providers.dart';
 import '../../../reports/data/report_repository.dart';
 import '../../../reports/data/audit_repository.dart';
@@ -29,12 +27,16 @@ import '../../../staff/presentation/widgets/shift_management_dialog.dart';
 import '../../../customers/data/customer_repository.dart';
 import '../../../../core/widgets/smart_image.dart';
 
+import '../../../products/presentation/screens/product_form_screen.dart';
+part 'compact_sale.dart';
+
 class SalesManagementScreen extends HookConsumerWidget {
   const SalesManagementScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return DefaultTabController(
+    final busy = ref.watch(checkoutBusyProvider);
+    return PopScope(canPop: !busy, child: AbsorbPointer(absorbing: busy, child: DefaultTabController(
       length: 2,
       child: Scaffold(
         appBar: AppBar(
@@ -60,7 +62,7 @@ class SalesManagementScreen extends HookConsumerWidget {
           ],
         ),
       ),
-    );
+    )));
   }
 }
 
@@ -73,6 +75,15 @@ class POSCheckoutView extends HookConsumerWidget {
     final sessionManager = ref.read(salesSessionProvider.notifier);
     final tenantId = ref.watch(tenantIdProvider);
     final staff = ref.watch(currentStaffProvider);
+
+    final prefs = ref.read(sharedPreferencesProvider);
+    final displayKey = 'pos.table.$tenantId';
+    final table = useValueNotifier(prefs.getBool(displayKey) ?? false, [tenantId]);
+    useListenable(table);
+    final tabs = InvoiceTabs(table: table.value, toggle: () {
+      table.value = !table.value;
+      prefs.setBool(displayKey, table.value);
+    });
 
     // If no staff logged in or no active shift, show shift management
     if (staff == null) {
@@ -107,10 +118,18 @@ class POSCheckoutView extends HookConsumerWidget {
       builder: (context, constraints) {
         final isMobile = constraints.maxWidth < 600;
         
+        if (table.value && constraints.maxWidth >= 960) {
+          final invoice = sessionState.activeInvoice;
+          return Column(children: [
+            tabs,
+            Expanded(child: CompactSale(key: ValueKey(invoice.id), invoice: invoice, shiftId: shift.id,
+              chooseCustomer: () => _showCustomerPicker(context, ref, sessionManager))),
+          ]);
+        }
         if (isMobile) {
           return Column(
             children: [
-              _buildSessionRow(context, ref, sessionState, sessionManager, true),
+              tabs,
               _buildCustomerSelectionRow(context, ref, sessionState.activeInvoice, sessionManager, true),
               Expanded(
                 child: Stack(
@@ -136,7 +155,7 @@ class POSCheckoutView extends HookConsumerWidget {
 
         return Column(
           children: [
-            _buildSessionRow(context, ref, sessionState, sessionManager, false),
+            tabs,
             _buildCustomerSelectionRow(context, ref, sessionState.activeInvoice, sessionManager, false),
             Expanded(
               child: Row(
@@ -185,122 +204,6 @@ class POSCheckoutView extends HookConsumerWidget {
     ),
   ),
 );
-  }
-
-  Widget _buildSessionRow(BuildContext context, WidgetRef ref, SalesSessionState sessionState, SalesSessionManager sessionManager, bool isMobile) {
-    return Container(
-      height: 50,
-      color: Colors.blueGrey[900],
-      child: Row(
-        children: [
-          Expanded(
-            child: ListView.builder(
-              scrollDirection: Axis.horizontal,
-              itemCount: sessionState.sessions.length,
-              itemBuilder: (context, index) {
-                final session = sessionState.sessions[index];
-                final isActive = sessionState.activeIndex == index;
-                return InkWell(
-                  onTap: () => sessionManager.setActiveIndex(index),
-                  onLongPress: sessionState.sessions.length > 1 
-                      ? () => _confirmCloseSession(context, sessionManager, index, session.sessionName ?? 'وصل ${index + 1}')
-                      : null,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: isActive ? Colors.white : Colors.blueGrey[800],
-                      border: Border(right: BorderSide(color: Colors.white.withOpacity(0.1))),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          isActive ? Icons.receipt : Icons.receipt_outlined, 
-                          size: 14, 
-                          color: isActive ? Colors.blue : Colors.white70
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          session.sessionName ?? 'وصل ${index + 1}',
-                          style: TextStyle(
-                            color: isActive ? Colors.black : Colors.white,
-                            fontWeight: isActive ? FontWeight.bold : FontWeight.normal,
-                            fontSize: 13,
-                          ),
-                        ),
-                        if (!isMobile && sessionState.sessions.length > 1) ...[
-                          const SizedBox(width: 8),
-                          IconButton(
-                            icon: Icon(Icons.close, size: 16, color: isActive ? Colors.red : Colors.white70),
-                            onPressed: () => sessionManager.closeSession(index),
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.add, color: Colors.white),
-            onPressed: () => sessionManager.addSession(),
-          ),
-          const VerticalDivider(width: 1, color: Colors.white24),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8.0),
-            child: Icon(Icons.warehouse_outlined, size: 16, color: Colors.white.withOpacity(0.7)),
-          ),
-          ref.watch(availableWarehousesProvider).when(
-            data: (warehouses) {
-              final selected = ref.watch(selectedWarehouseProvider);
-              return DropdownButton<String?>(
-                value: selected,
-                dropdownColor: Colors.blueGrey[900],
-                underline: const SizedBox(),
-                icon: const Icon(Icons.arrow_drop_down, color: Colors.white),
-                hint: const Text('المخزن', style: TextStyle(color: Colors.white70, fontSize: 12)),
-                style: const TextStyle(color: Colors.white, fontSize: 13),
-                items: [
-                  const DropdownMenuItem(value: null, child: Text('تلقائي', style: TextStyle(fontSize: 12))),
-                  ...warehouses.map((w) => DropdownMenuItem(value: w, child: Text(w, style: const TextStyle(fontSize: 12)))),
-                ],
-                onChanged: (val) => ref.read(selectedWarehouseProvider.notifier).set(val),
-              );
-            },
-            loading: () => const SizedBox(width: 20, height: 20, child: Padding(padding: EdgeInsets.all(4), child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))),
-            error: (_, __) => const SizedBox(),
-          ),
-          const VerticalDivider(width: 1, color: Colors.white24),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4.0),
-            child: Icon(Icons.monetization_on_outlined, size: 16, color: Colors.white.withOpacity(0.7)),
-          ),
-          Consumer(builder: (context, ref, _) {
-            final activeCurrency = ref.watch(activeBranchCurrencyProvider);
-            return Tooltip(
-              message: 'يحدد الأدمن عملة المخزن من الإعدادات',
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.white12,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.white24),
-                ),
-                child: Text(
-                  activeCurrency,
-                  style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
-                ),
-              ),
-            );
-          }),
-          const SizedBox(width: 8),
-        ],
-      ),
-    );
   }
 
   Widget _buildCustomerSelectionRow(BuildContext context, WidgetRef ref, sm.SalesInvoiceModel invoice, SalesSessionManager manager, bool isMobile) {
@@ -424,25 +327,7 @@ class POSCheckoutView extends HookConsumerWidget {
     });
   }
 
-  void _confirmCloseSession(BuildContext context, SalesSessionManager manager, int index, String name) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('إغلاق الوصل: $name'),
-        content: const Text('هل أنت متأكد من إغلاق هذا الوصل؟ سيتم حذف جميع المواد غير المحفوظة.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-          TextButton(
-            onPressed: () {
-              manager.closeSession(index);
-              Navigator.pop(ctx);
-            },
-            child: const Text('إغلاق الوصل', style: TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
-    );
-  }
+
 }
 
 class _ProductSelectionPanel extends HookConsumerWidget {
@@ -463,7 +348,6 @@ class _ProductSelectionPanel extends HookConsumerWidget {
     final tenantId = ref.watch(tenantIdProvider);
     final stockVersion = ref.watch(productStockVersionProvider);
     final activeCurrency = ref.watch(activeBranchCurrencyProvider);
-    final tenant = ref.watch(tenantProvider).value;
 
     Future<void> loadProducts({bool reset = false}) async {
       if (isLoading.value || (!hasMore.value && !reset)) return;
@@ -475,6 +359,7 @@ class _ProductSelectionPanel extends HookConsumerWidget {
           final query = searchController.text;
           // Search mode (resets products)
           final matches = await repo.searchProducts(tenantId, query);
+          if (!context.mounted || ref.read(salesSessionProvider).activeInvoice.id != activeInvoice.id) return;
           results.value = matches;
           hasMore.value = false; // Search isn't paginated for now to save RAM
 
@@ -722,6 +607,7 @@ Future<bool> addProductWithFefo({
   required sm.ProductModel product,
   required double basePrice,
   required String? selectedWarehouse,
+  int quantity = 1,
 }) async {
   final sellable = sm.BatchInventoryHelper.sellableStock(
     product,
@@ -791,10 +677,12 @@ Future<bool> addProductWithFefo({
   final effectivePrice = fefoLoc?.priceOverride ?? variant?.price ?? basePrice;
   final effectiveExpiry = fefoLoc?.expiryDate ?? product.expiryDate;
 
+  if (!context.mounted || quantity <= 0 || ref.read(checkoutBusyProvider) ||
+      ref.read(tenantIdProvider)!=product.tenantId) return false;
   ref.read(salesSessionProvider.notifier).addItemToActive(sm.SalesItem(
     productId: product.id,
     productName: product.name,
-    quantity: 1,
+    quantity: quantity,
     unitPrice: effectivePrice,
     category: product.category,
     variantColor: variant?.color,
@@ -931,21 +819,7 @@ class _POSCartPanel extends ConsumerWidget {
                     Text('${item.totalPrice}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
                     IconButton(
                       icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                      onPressed: () async {
-                         final tenantId = ref.read(tenantIdProvider);
-                         final staff = ref.read(currentStaffProvider);
-                         if (staff != null) {
-                           await ref.read(auditRepositoryProvider).log(
-                             tenantId: tenantId,
-                             staffId: staff.id,
-                             staffName: staff.name ?? staff.roleName,
-                             action: 'delete_item',
-                             description: 'حذف صنف من السلة: ${item.productName}',
-                             metadata: {'productId': item.productId, 'quantity': item.quantity},
-                           );
-                         }
-                         manager.removeItemFromActive(index);
-                      },
+                      onPressed: () => _removeLine(ref, index, item),
                     ),
                     IconButton(
                       icon: Icon(Icons.local_offer_outlined, 
@@ -963,6 +837,25 @@ class _POSCartPanel extends ConsumerWidget {
         _CartFooter(activeInvoice: activeInvoice, isMobile: isMobile, shiftId: shiftId),
       ],
     );
+  }
+
+  Future<void> _removeLine(WidgetRef ref,int index,sm.SalesItem item) async {
+    final tenantId = ref.read(tenantIdProvider);
+    final staff = ref.read(currentStaffProvider);
+    if (staff != null) {
+      await ref.read(auditRepositoryProvider).log(
+        tenantId: tenantId,
+        staffId: staff.id,
+        staffName: staff.name,
+        action: 'delete_item',
+        description: 'حذف صنف من السلة: ${item.productName}',
+        metadata: {'productId': item.productId, 'quantity': item.quantity},
+      );
+    }
+    if (!ref.context.mounted || ref.read(checkoutBusyProvider)) return;
+    final active = ref.read(salesSessionProvider).activeInvoice;
+    if (active.id == activeInvoice.id && index < active.items.length &&
+        identical(active.items[index],item)) manager.removeItemFromActive(index);
   }
 
   void _showItemDiscountDialog(BuildContext context, WidgetRef ref, SalesSessionManager manager, int index, sm.SalesItem item) {
@@ -986,6 +879,7 @@ class _POSCartPanel extends ConsumerWidget {
           ElevatedButton(
             onPressed: () async {
               final discount = double.tryParse(controller.text) ?? 0.0;
+              if (!discount.isFinite || discount<0 || discount>item.unitPrice*item.quantity) return;
               if (discount > 0) {
                  final tenantId = ref.read(tenantIdProvider);
                  final staff = ref.read(currentStaffProvider);
@@ -993,7 +887,7 @@ class _POSCartPanel extends ConsumerWidget {
                    await ref.read(auditRepositoryProvider).log(
                      tenantId: tenantId,
                      staffId: staff.id,
-                     staffName: staff.name ?? staff.roleName,
+                     staffName: staff.name,
                      action: 'apply_item_discount',
                      description: 'خصم على صنف (${item.productName}): $discount IQD',
                      metadata: {'productId': item.productId, 'amount': discount},
@@ -1028,6 +922,10 @@ class _POSCartPanel extends ConsumerWidget {
             onPressed: () {
               final newQty = int.tryParse(controller.text) ?? item.quantity;
               final diff = newQty - item.quantity;
+              if (newQty <= 0) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('أدخل كمية أكبر من صفر')));
+                return;
+              }
               if (diff != 0) {
                 manager.addItemToActive(sm.SalesItem(
                   productId: item.productId,
@@ -1074,7 +972,8 @@ class _MobileCartBar extends StatelessWidget {
             builder: (context, ref, _) {
               final sessionState = ref.watch(salesSessionProvider);
               final currentInvoice = sessionState.activeInvoice;
-              return Container(
+              final busy = ref.watch(checkoutBusyProvider);
+              return PopScope(canPop: !busy, child: AbsorbPointer(absorbing: busy, child: Container(
                 height: MediaQuery.of(context).size.height * 0.85,
                 decoration: const BoxDecoration(
                   color: Colors.white,
@@ -1089,7 +988,7 @@ class _MobileCartBar extends StatelessWidget {
                     ),
                   ],
                 ),
-              );
+              )));
             }
           ),
         );
@@ -1196,7 +1095,7 @@ class _CartFooter extends HookConsumerWidget {
                 width: isMobile ? (MediaQuery.of(context).size.width - 40) : null,
                 child: OutlinedButton(
                   onPressed: () {
-                    ref.read(salesSessionProvider.notifier).closeSession(ref.read(salesSessionProvider).activeIndex);
+                    ref.read(salesSessionProvider.notifier).closeById(activeInvoice.id);
                     if (isMobile && context.mounted) Navigator.pop(context);
                   },
                   style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12), foregroundColor: Colors.red),
@@ -1237,7 +1136,11 @@ class _CartFooter extends HookConsumerWidget {
   }
 
   void _handleCheckout(BuildContext context, WidgetRef ref, {required bool forcePrint, required ValueNotifier<bool> loading, String? shiftId}) async {
-    if (activeInvoice.items.isEmpty || loading.value) return;
+    if (activeInvoice.items.isEmpty || loading.value ||
+        activeInvoice.tenantId != ref.read(tenantIdProvider) ||
+        activeInvoice.id != ref.read(salesSessionProvider).activeInvoice.id) return;
+    final busy = ref.read(checkoutBusyProvider.notifier);
+    if (!busy.begin()) return;
 
     try {
       loading.value = true;
@@ -1251,6 +1154,10 @@ class _CartFooter extends HookConsumerWidget {
       final ptsValue = tenant?.pointsToCurrencyRatio ?? 1.0;
       final netTotal = activeInvoice.totalAmount - activeInvoice.discountAmount - (activeInvoice.pointsRedeemed * ptsValue);
 
+      if (!netTotal.isFinite || netTotal<0) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('راجع مبلغ الخصم والنقاط قبل الحفظ')));
+        return;
+      }
       final activeCurrency = ref.read(activeBranchCurrencyProvider);
       var invoiceToSave = activeInvoice.copyWith(
         status: sm.SalesInvoiceStatus.finalized,
@@ -1270,7 +1177,7 @@ class _CartFooter extends HookConsumerWidget {
         final rows = await session.submit(id: 'sale/${invoiceToSave.id}', sale: sale);
         if (rows == null) {
           if (context.mounted) {
-            ref.read(salesSessionProvider.notifier).closeSession(ref.read(salesSessionProvider).activeIndex);
+            ref.read(salesSessionProvider.notifier).closeById(activeInvoice.id);
             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('حُفظت الفاتورة كمسودة بانتظار الجهاز الرئيسي')));
           }
           return;
@@ -1287,7 +1194,7 @@ class _CartFooter extends HookConsumerWidget {
         ref.read(auditRepositoryProvider).log(
           tenantId: tenantId,
           staffId: currentStaff.id,
-          staffName: currentStaff.name ?? currentStaff.roleName,
+          staffName: currentStaff.name,
           action: 'SALE',
           description: 'إتمام عملية بيع برقم وصل: $receiptNumber. المخازن المستخدمة: $warehouseSummary',
           metadata: {
@@ -1310,7 +1217,7 @@ class _CartFooter extends HookConsumerWidget {
             
             if (customer != null) {
                final earnedPoints = (netTotal / (appSettings.pointsPerCurrencyUnit > 0 ? appSettings.pointsPerCurrencyUnit : 1000)).floor();
-               final newPoints = (customer.loyaltyPoints ?? 0) - activeInvoice.pointsRedeemed + earnedPoints;
+               final newPoints = customer.loyaltyPoints - activeInvoice.pointsRedeemed + earnedPoints;
                
                await ref.read(customerRepositoryProvider).updateCustomerPoints(tenantId, customer.id, newPoints);
             }
@@ -1357,9 +1264,10 @@ class _CartFooter extends HookConsumerWidget {
         ref.invalidate(pagedInventoryProductsProvider);
         ref.invalidate(pagedGeneralProductsProvider);
         ref.invalidate(productsFutureProvider);
+        ref.read(productStockVersionProvider.notifier).increment();
         
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$saveMessage. رقم الوصل: ${invoiceToSave.receiptNumber}')));
-        ref.read(salesSessionProvider.notifier).closeSession(ref.read(salesSessionProvider).activeIndex);
+        ref.read(salesSessionProvider.notifier).closeById(activeInvoice.id);
         if (isMobile) Navigator.pop(context);
       }
     } catch (e) {
@@ -1367,7 +1275,8 @@ class _CartFooter extends HookConsumerWidget {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('خطأ: $e')));
       }
     } finally {
-      loading.value = false;
+      busy.finish();
+      if (context.mounted) loading.value = false;
     }
   }
 
@@ -1387,6 +1296,7 @@ class _CartFooter extends HookConsumerWidget {
           FilledButton(
             onPressed: () {
               final val = double.tryParse(controller.text) ?? 0.0;
+              if (!val.isFinite || val<0 || val>activeInvoice.totalAmount) return;
               ref.read(salesSessionProvider.notifier).setDiscount(val);
               Navigator.pop(context);
             },
@@ -1604,7 +1514,7 @@ class CustomerPickerDialog extends HookConsumerWidget {
                           ),
                         ),
                         title: Text(customer.name),
-                        subtitle: Text('${customer.phoneNumber}\nالنقاط: ${customer.loyaltyPoints ?? 0}'),
+                        subtitle: Text('${customer.phoneNumber}\nالنقاط: ${customer.loyaltyPoints}'),
                         isThreeLine: true,
                         trailing: IconButton(
                           icon: const Icon(Icons.edit_note, color: Colors.blue),
@@ -1644,7 +1554,7 @@ class CustomerPickerDialog extends HookConsumerWidget {
   }
 
   void _showEditPointsDialog(BuildContext context, WidgetRef ref, sm.CustomerModel customer) {
-    final controller = TextEditingController(text: (customer.loyaltyPoints ?? 0).toString());
+    final controller = TextEditingController(text: customer.loyaltyPoints.toString());
     showDialog(
       context: context,
       builder: (context) => AlertDialog(

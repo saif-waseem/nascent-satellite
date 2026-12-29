@@ -1,12 +1,24 @@
 import 'dart:convert';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_models/shared_models.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../../data/sales_repository.dart';
 import '../../../products/data/product_repository.dart';
 import '../../../../../core/providers/tenant_provider.dart';
 import '../../../../../core/services/firestore_rest_service.dart';
+
+final checkoutBusyProvider = NotifierProvider<CheckoutBusy,bool>(CheckoutBusy.new);
+
+class CheckoutBusy extends Notifier<bool> {
+  @override
+  bool build() => false;
+  bool begin() {
+    if (state) return false;
+    state = true;
+    return true;
+  }
+  void finish() { if(ref.mounted) state = false; }
+}
 
 class SalesSessionState {
   final List<SalesInvoiceModel> sessions;
@@ -30,7 +42,7 @@ final selectedWarehouseProvider = NotifierProvider<SelectedWarehouse, String?>(S
 
 class SelectedWarehouse extends Notifier<String?> {
   @override
-  String? build() => null;
+  String? build() { ref.watch(tenantIdProvider); return null; }
   void set(String? val) => state = val;
 }
 
@@ -94,7 +106,7 @@ final availableWarehousesProvider = FutureProvider<List<String>>((ref) async {
 class SalesSessionManager extends Notifier<SalesSessionState> {
   @override
   SalesSessionState build() {
-    final tenantId = ref.read(tenantIdProvider);
+    final tenantId = ref.watch(tenantIdProvider);
     final prefs = ref.read(sharedPreferencesProvider);
     
     // Load persisted state if exists
@@ -105,10 +117,10 @@ class SalesSessionManager extends Notifier<SalesSessionState> {
         final sessions = decoded.map((item) => SalesInvoiceModel.fromJson(item)).toList();
         final savedIndex = prefs.getInt('pos_active_index_$tenantId') ?? 0;
         
-        if (sessions.isNotEmpty) {
+        if (sessions.isNotEmpty && sessions.every((draft) => draft.tenantId == tenantId)) {
            return SalesSessionState(
              sessions: sessions,
-             activeIndex: savedIndex < sessions.length ? savedIndex : 0,
+             activeIndex: savedIndex >= 0 && savedIndex < sessions.length ? savedIndex : 0,
            );
         }
       } catch (e) {
@@ -145,7 +157,9 @@ class SalesSessionManager extends Notifier<SalesSessionState> {
 
   void addSession() {
     final tenantId = ref.read(tenantIdProvider);
-    final nextNumber = state.sessions.length + 1;
+    var nextNumber = 1;
+    final names = state.sessions.map((s) => s.sessionName).toSet();
+    while (names.contains('وصل $nextNumber')) { nextNumber++; }
     final newSession = _createNewInvoice("وصل $nextNumber", tenantId);
     state = state.copyWith(
       sessions: [...state.sessions, newSession],
@@ -159,14 +173,22 @@ class SalesSessionManager extends Notifier<SalesSessionState> {
     _persist();
   }
 
+  void closeById(String id) {
+    final index = state.sessions.indexWhere((s) => s.id == id);
+    if (index >= 0) closeSession(index);
+  }
+
   void closeSession(int index) {
+    if (index < 0 || index >= state.sessions.length) return;
     if (state.sessions.length <= 1) {
       final tenantId = ref.read(tenantIdProvider);
       state = SalesSessionState(sessions: [_createNewInvoice("وصل 1", tenantId)], activeIndex: 0);
+      _persist();
       return;
     }
     final newSessions = [...state.sessions]..removeAt(index);
     int nextActive = state.activeIndex;
+    if (index < nextActive) nextActive--;
     if (nextActive >= newSessions.length) {
       nextActive = newSessions.length - 1;
     }
@@ -189,7 +211,10 @@ class SalesSessionManager extends Notifier<SalesSessionState> {
       i.productId == item.productId && 
       i.variantColor == item.variantColor && 
       i.variantSize == item.variantSize &&
-      i.warehouseName == (item.warehouseName ?? warehouse)
+      i.warehouseName == (item.warehouseName ?? warehouse) &&
+      i.shelf == item.shelf && i.box == item.box &&
+      i.batchNumber == item.batchNumber && i.expiryDate == item.expiryDate &&
+      i.unitPrice == item.unitPrice
     );
     
     final itemWithWarehouse = item.warehouseName == null ? SalesItem(
@@ -209,7 +234,9 @@ class SalesSessionManager extends Notifier<SalesSessionState> {
     ) : item;
     
     List<SalesItem> newItems;
+    if (existingIndex < 0 && item.quantity <= 0) return;
     if (existingIndex >= 0) {
+      if (invoice.items[existingIndex].quantity + item.quantity <= 0) return;
       newItems = [...invoice.items];
       final existing = newItems[existingIndex];
       newItems[existingIndex] = SalesItem(
@@ -218,7 +245,7 @@ class SalesSessionManager extends Notifier<SalesSessionState> {
         quantity: existing.quantity + item.quantity,
         unitPrice: item.unitPrice,
         discount: existing.discount + item.discount,
-        category: item.category,
+        category: existing.category,
         variantColor: existing.variantColor,
         variantSize: existing.variantSize,
         warehouseName: existing.warehouseName,
@@ -252,6 +279,7 @@ class SalesSessionManager extends Notifier<SalesSessionState> {
       variantColor: item.variantColor,
       variantSize: item.variantSize,
       warehouseName: item.warehouseName,
+      shelf: item.shelf, box: item.box, batchNumber: item.batchNumber, expiryDate: item.expiryDate,
     );
 
     final newTotal = newItems.fold(0.0, (sum, i) => sum + i.totalPrice);
@@ -271,10 +299,12 @@ class SalesSessionManager extends Notifier<SalesSessionState> {
   }
 
   void setCustomer(String? id, String? name) {
-    updateActiveInvoice(state.activeInvoice.copyWith(
-      customerId: id,
-      customerName: name,
-    ));
+    // copyWith treats null as "unchanged"; explicitly clear the previous buyer.
+    final current = state.activeInvoice;
+    updateActiveInvoice(SalesInvoiceModel.fromJson({
+      ...current.toJson(), 'customerId': id, 'customerName': name,
+      if (current.customerId != id) 'pointsRedeemed': 0,
+    }));
   }
 
   void setDiscount(double amount) {

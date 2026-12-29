@@ -20,11 +20,12 @@ class AdminSupabaseService {
   }
   void dispose()=>_retry?.cancel();
 
-  Future<void> _markBackup(String tenant,String id)async {
+  Future<void> _markBackup(String tenant,String id,{bool deleted=false})async {
     if(backup==null)return;
     final prefs=await SharedPreferences.getInstance();
     final key='catalog_backup:'+jsonEncode([tenant,id]);
-    if(!await prefs.setString(key,DateTime.now().microsecondsSinceEpoch.toString()))throw StateError('تعذّر تسجيل النسخ الاحتياطي');
+    final action=deleted?'delete':'save';
+    if(!await prefs.setString(key,'$action:' + DateTime.now().microsecondsSinceEpoch.toString()))throw StateError('تعذّر تسجيل النسخ الاحتياطي');
   }
 
   Future<void> _flushBackup()async {
@@ -38,8 +39,15 @@ class AdminSupabaseService {
           final parts=jsonDecode(k.substring('catalog_backup:'.length)) as List;
           final tenant=parts[0] as String,id=parts[1] as String;
           final row=await client.from('products').select().eq('tenant_id',tenant).eq('id',id).maybeSingle();
-          if(row==null){await backup!.deleteProduct(id,tenant).timeout(const Duration(seconds:12));}
-          else{await backup!.updateProduct(ProductCatalog.decode(row),tenant).timeout(const Duration(seconds:12));}
+          if(version==null || prefs.getString(k)!=version || tenant.isEmpty || id.isEmpty) continue;
+          if(row==null){
+            // A missing or RLS-filtered row cannot authorize erasing a backup.
+            if(!version.startsWith('delete:')) continue;
+            await backup!.deleteProduct(id,tenant).timeout(const Duration(seconds:12));
+          }else{
+            if(row['id']!=id || row['tenant_id']!=tenant) continue;
+            await backup!.updateProduct(ProductCatalog.decode(row),tenant).timeout(const Duration(seconds:12));
+          }
           if(prefs.getString(k)==version)await prefs.remove(k);
         }catch(_){continue;}
       }
@@ -125,8 +133,14 @@ class AdminSupabaseService {
   }
 
   Future<void> deleteProduct(String productId,String tenantId) async {
-    await client.from('products').delete().eq('tenant_id',tenantId).eq('id', productId);
-    await _markBackup(tenantId,productId);unawaited(_flushBackup());
+    if(tenantId.isEmpty || productId.isEmpty) throw StateError('بيانات المنتج غير مكتملة');
+    final deleted=await client.from('products').delete().eq('tenant_id',tenantId)
+        .eq('id', productId).select('id,tenant_id');
+    if(deleted.length!=1 || deleted.single['tenant_id']!=tenantId || deleted.single['id']!=productId){
+      throw StateError('لم يتأكّد حذف المنتج من هذا المتجر');
+    }
+    await _markBackup(tenantId,productId,deleted:true);
+    unawaited(_flushBackup());
   }
 
   Future<ProductModel?> getProductByBarcode(String tenantId, String barcode) async {
@@ -166,8 +180,9 @@ class AdminSupabaseService {
     });
   }
 
-  Future<void> deleteCategory(String categoryId) async {
-    await client.from('categories').delete().eq('id', categoryId);
+  Future<void> deleteCategory(String categoryId,String tenantId) async {
+    if(tenantId.isEmpty || categoryId.isEmpty) throw StateError('بيانات التصنيف غير مكتملة');
+    await client.from('categories').delete().eq('tenant_id',tenantId).eq('id', categoryId).select('id').single();
   }
 
   // ==================== 3. POS Cashier Invoices Sync (SQL) ====================

@@ -52,7 +52,7 @@ class AdminFirestoreService {
   }
 
   Future<void> deleteCategory(String categoryId, String tenantId) async {
-    await _db.collection('categories').doc(categoryId).delete();
+    await _deleteOwned('categories',categoryId,tenantId);
   }
 
   // --- Products ---
@@ -106,7 +106,18 @@ class AdminFirestoreService {
   }
 
   Future<void> deleteProduct(String productId, String tenantId) async {
-    await _db.collection('products').doc(productId).delete();
+    await _deleteOwned('products',productId,tenantId);
+  }
+
+  Future<void> _deleteOwned(String collection,String id,String tenant) async {
+    if(tenant.isEmpty || id.isEmpty) throw StateError('معرّف السجل غير صالح');
+    final doc=_db.collection(collection).doc(id);
+    await _db.runTransaction((tx)async{
+      final existing=await tx.get(doc);
+      if(!existing.exists) return;
+      if(existing.data()?['tenantId']!=tenant) throw StateError('تعذّر التحقق من متجر السجل');
+      tx.delete(doc);
+    });
   }
 
   // --- Orders ---

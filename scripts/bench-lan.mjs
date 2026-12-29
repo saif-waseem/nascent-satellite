@@ -36,7 +36,7 @@ async function serverMain(){
   db.exec('COMMIT');
   const cursor=db.prepare('SELECT max(revision) r FROM documents').get().r;
   let dbMs=0,attMs=0;
-  for(const fn of ['commit','changes','validateAttendance']){
+  for(const fn of ['commit','changes','validateAttendance',...(store.encodedPage?['encodedPage']:[])]){
     const original=store[fn];
     store[fn]=function(...args){
       const t=now();

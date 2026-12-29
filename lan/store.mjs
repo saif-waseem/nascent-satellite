@@ -57,10 +57,35 @@ export class LanStore {
       "SELECT 1 FROM documents WHERE collection='attendance' AND body IS NOT NULL AND id<>? AND json_extract(body,'$.staffId')=? AND json_extract(body,'$.checkOut') IS NULL"
     ).get(id,body.staffId)) fail('يوجد حضور مفتوح لهذا الموظف');
   }
-  changes(after) {
+  rawChanges(after) {
     if (!Number.isSafeInteger(after) || after < 0) fail('Invalid revision');
     return this.db.prepare('SELECT revision,collection,id,body FROM documents WHERE revision>? ORDER BY revision LIMIT 200')
-      .all(after).map(r => ({...r, body: JSON.parse(r.body)}));
+      .all(after);
+  }
+  changes(after) {
+    return this.rawChanges(after).map(r => ({...r, body: JSON.parse(r.body)}));
+  }
+  // Cache encoding only, scoped to this store. SQLite still decides every page
+  // and every value, even when a different connection restores with the same ids.
+  #encoded = new Map();
+  encodedPage(after,module) {
+    if(module!=='pos' && module!=='cars') fail('Invalid module');
+    const rows=this.rawChanges(after), now=performance.now(), parts=[];
+    for(const row of rows){
+      if((row.collection==='contracts')!==(module==='cars'))continue;
+      const old=this.#encoded.get(row.revision);
+      if(old && old.until>now && old.collection===row.collection && old.id===row.id && old.body===row.body){
+        parts.push(old.json);
+        continue;
+      }
+      const json=JSON.stringify({...row,body:JSON.parse(row.body)});
+      parts.push(json);
+      if(json.length<=4096 && row.collection!=='staff' && row.collection!=='roles'){
+        if(this.#encoded.size>=1024)this.#encoded.delete(this.#encoded.keys().next().value);
+        this.#encoded.set(row.revision,{...row,json,until:now+5000});
+      }
+    }
+    return {cursor:rows.at(-1)?.revision,more:rows.length===200,json:'['+parts.join(',')+']'};
   }
   // Compare every affected row, including stock and customer balance, in one transaction.
   saleWrites(invoice) {

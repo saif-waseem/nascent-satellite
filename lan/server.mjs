@@ -65,8 +65,11 @@ export function serve(store, tls, devices, monthly = {}, configFolder = null) {
       const allowed = c => device.module === 'cars' ? c === 'contracts' : c !== 'contracts';
       if (url.pathname === '/v1/changes' && req.method === 'GET') {
         const state=status(store.db,device.module);
-        const rows = store.changes(Number(url.searchParams.get('after') ?? '0'));
-        return reply(200,{generation:state.generation,backup:monthly[device.module]?{last:state.last,due:state.due}:null,rows:rows.filter(r=>allowed(r.collection)),cursor:rows.at(-1)?.revision,more:rows.length===200});
+        const page=store.encodedPage(Number(url.searchParams.get('after') ?? '0'),device.module);
+        const header=JSON.stringify({generation:state.generation,backup:monthly[device.module]?{last:state.last,due:state.due}:null,cursor:page.cursor,more:page.more});
+        res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
+        // page.json is made exclusively from JSON.stringify of database rows.
+        return res.end(header.slice(0,-1)+',"rows":'+page.json+'}');
       }
       if (!['/v1/commit','/v1/personnel'].includes(url.pathname) || req.method !== 'POST') return reply(404,{error:'Unknown route'});
       let size=0;

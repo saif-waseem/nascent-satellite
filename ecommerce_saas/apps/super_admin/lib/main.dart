@@ -10,7 +10,7 @@ import 'firebase_options.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-    Health.install('super',16,online:true);
+    Health.install('super',17,online:true);
   await SupabaseConfig.initialize();
   runApp(const ProviderScope(child: SuperAdminApp()));
 }

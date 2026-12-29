@@ -27,7 +27,7 @@ test('verified monthly primary backup, offline retry and isolated restore to an 
     assert.equal(status(store.db,'pos').last,null);
     await uploadDue(store,'pos',key,async()=>cloud,now);
     assert.equal(await uploadDue(store,'pos',key,async()=>cloud,now),false);
-    assert.equal(puts,2);
+    assert.equal(puts,1); // previously stored bytes verified on retry
     assert.equal(nextMonth('2028-01-31T12:00:00Z'),'2028-02-29T12:00:00.000Z');
     add('customers','second');const previous=status(store.db,'pos').generation;
     const safety=join(root,'safety');
@@ -47,4 +47,29 @@ test('verified monthly primary backup, offline retry and isolated restore to an 
     restore(store,'pos',key,readFileSync(safety),join(root,'safety-again'));
     assert.deepEqual(ids(store),['contract','first','second','time','worker']);
   }finally{store.db.close();replacement.db.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test('restart after lost ACK verifies the same encrypted object, generation change cancels completion',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'gd-retry-')),file=join(root,'master');
+  let store=new LanStore(file,'test');
+  try{
+    metadata(store.db);
+    const key=randomBytes(32),now=new Date(status(store.db,'pos').due);
+    const objects=new Map();
+    let attempts=0;
+    const put=async(id,b)=>{objects.set(id,b);attempts++;throw Error('lost ACK');};
+    await assert.rejects(uploadDue(store,'pos',key,async()=>({put}),now),/lost ACK/);
+    assert.equal(status(store.db,'pos').last,null);
+    store.db.close();
+    store=new LanStore(file,'test');metadata(store.db);
+    assert.equal(await uploadDue(store,'pos',key,async()=>({put,get:async id=>objects.get(id)}),now),true);
+    assert.equal(attempts,1);
+    const later=new Date(status(store.db,'pos').due);
+    const update=async(id,b)=>{
+      objects.set(id,b);
+      store.db.exec("UPDATE backup_state SET generation='new' WHERE module='pos'");
+    };
+    await assert.rejects(uploadDue(store,'pos',key,async()=>({put:update,get:async id=>objects.get(id)}),later),/generation/);
+    assert.equal(status(store.db,'pos').due,later.toISOString());
+  }finally{store.db.close();rmSync(root,{recursive:true,force:true});}
 });

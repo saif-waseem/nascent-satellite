@@ -107,7 +107,8 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     async function run(){
       if(busy)return;
       busy=true;
-      try{await uploadDue(store,module,Buffer.from(config.recoveryKey,'hex'),()=>remote(config,cfg.tenant,module));}
+      try{await uploadDue(store,module,Buffer.from(config.recoveryKey,'hex'),()=>remote(config,cfg.tenant,module),new Date(),
+        event=>console.log('Monthly backup',event));}
       catch(error){console.error('Monthly backup',module,error.message);}
       finally{busy=false;}
     }

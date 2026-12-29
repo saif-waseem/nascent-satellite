@@ -1,4 +1,7 @@
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import {readFile,writeFile,unlink} from 'node:fs/promises';
+import {Worker,workerData,parentPort} from 'node:worker_threads';
+import {DatabaseSync} from 'node:sqlite';
+import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 
@@ -8,6 +11,7 @@ function scope(module) {
   throw Error('Unknown module');
 }
 export function metadata(db) {
+  db.exec('CREATE TABLE IF NOT EXISTS backup_pending(module TEXT PRIMARY KEY,generation TEXT NOT NULL,due TEXT NOT NULL,fingerprint TEXT NOT NULL,id TEXT NOT NULL,checksum TEXT NOT NULL)');
   db.exec('CREATE TABLE IF NOT EXISTS backup_state(module TEXT PRIMARY KEY, generation TEXT NOT NULL, last TEXT, due TEXT NOT NULL)');
 }
 export function status(db,module) {
@@ -87,13 +91,105 @@ export async function remote(config,tenant,module) {
     }}
   };
 }
-export async function uploadDue(store,module,key,connect=()=>{},now=new Date()) {
-  const state=status(store.db,module);
+// Snapshot work runs off the HTTPS thread. The SQLite reader sees one WAL snapshot.
+if(workerData?.task==='gd-monthly-v1'){
+  const {file,tenant,module,key,generation,due}=workerData;
+  const db=new DatabaseSync(file,{readOnly:true});
+  try{
+    db.exec('BEGIN');
+    if(db.prepare('SELECT tenant FROM identity').get()?.tenant!==tenant ||
+       !db.prepare('SELECT 1 FROM backup_state WHERE module=? AND generation=? AND due=?').get(module,generation,due))
+      throw Error('Backup generation changed');
+    const data=capture({db,tenant},module);
+    db.exec('COMMIT');
+    const encrypted=Uint8Array.from(encrypt(data,key));
+    parentPort.postMessage(encrypted,[encrypted.buffer]);
+  }finally{db.close();}
+}
+
+function backgroundSnapshot(store,module,key,state){
+  const file=store.db.location();
+  if(!file)return Promise.resolve(snapshot(store,module,key)); // in-memory fixtures
+  return new Promise((resolve,reject)=>{
+    const worker=new Worker(new URL(import.meta.url),{workerData:{
+      task:'gd-monthly-v1',file,tenant:store.tenant,module,key,generation:state.generation,due:state.due
+    }});
+    let bytes;
+    worker.once('message',value=>{bytes=Buffer.from(value.buffer,value.byteOffset,value.byteLength);});
+    worker.once('error',reject);
+    worker.once('exit',code=>code===0&&bytes?resolve(bytes):reject(Error('Snapshot failed')));
+  });
+}
+
+export async function uploadDue(store,module,key,connect=()=>{},now=new Date(),report=()=>{}) {
+  const {db}=store;
+  const state=status(db,module);
   if(now.toISOString()<state.due)return false;
-  const cloud=await connect(), bytes=snapshot(store,module,key);
-  const id=String(now.getTime())+'-'+randomUUID()+'.gdb';
-  await cloud.put(id,bytes);
-  if(!(await cloud.get(id)).equals(bytes))throw Error('Backup verification failed');
-  store.db.prepare('UPDATE backup_state SET last=?,due=? WHERE module=?').run(now.toISOString(),nextMonth(now),module);
+  const progress=(phase,bytes)=>{try{report({module,phase,bytes});}catch{/* Diagnostics must not affect backups. */}};
+  progress('connecting');
+  const cloud=await connect();
+  const {generation,due}=state;
+  const fingerprint=createHash('sha256').update(key).digest('hex');
+  // Only encrypted bytes are persisted. Reuse the object name after a lost response.
+  const params=[module,generation,due,fingerprint];
+  const current=()=>db.prepare('SELECT 1 FROM backup_state WHERE module=? AND generation=? AND due=?')
+    .get(module,generation,due);
+  const getJob=()=>db.prepare('SELECT id,checksum FROM backup_pending WHERE module=? AND generation=? AND due=? AND fingerprint=?').get(...params);
+  const folder=db.location();
+  if(!folder)throw Error('Monthly upload needs a persistent database');
+  const fileFor=id=>{
+    if(!/^\d{13}-[a-f0-9-]{36}\.gdb$/.test(id))throw Error('Invalid pending job');
+    return folder+'.'+module+'.'+id+'.pending';
+  };
+  if(!current())throw Error('Backup generation changed');
+  let job=getJob(),verified=false,bytes;
+  const checksum=b=>createHash('sha256').update(b).digest('hex');
+  if(job){
+    progress('checking previous upload');
+    try{verified=checksum(await cloud.get(job.id))===job.checksum;}catch{/* Retry the original create-only object. */}
+    if(!verified){
+      bytes=await readFile(fileFor(job.id));
+      if(checksum(bytes)!==job.checksum)throw Error('Pending backup is damaged');
+    }
+  }else{
+    progress('capturing');
+    bytes=await backgroundSnapshot(store,module,key,state);
+    const id=String(now.getTime())+'-'+randomUUID()+'.gdb';
+    const file=fileFor(id);
+    const sum=checksum(bytes);
+    let prior;
+    await writeFile(file,bytes,{flag:'wx',mode:0o600,flush:true});
+    try{
+      db.exec('BEGIN IMMEDIATE');
+      if(!current()||getJob())throw Error('Backup generation or job changed');
+      prior=db.prepare('SELECT id FROM backup_pending WHERE module=?').get(module);
+      db.prepare('INSERT OR REPLACE INTO backup_pending(module,generation,due,fingerprint,id,checksum) VALUES(?,?,?,?,?,?)')
+        .run(...params,id,sum);
+      job=getJob();
+      db.exec('COMMIT');
+    }catch(e){
+      if(db.isTransaction)db.exec('ROLLBACK');
+      await unlink(file).catch(()=>{});
+      throw e;
+    }
+    if(prior)await unlink(fileFor(prior.id)).catch(()=>{});
+  }
+  if(!verified){
+    if(!current()||getJob()?.id!==job.id)throw Error('Backup generation changed');
+    progress('uploading',bytes.length);
+    await cloud.put(job.id,bytes);
+    progress('verifying',bytes.length);
+    if(!(await cloud.get(job.id)).equals(bytes))throw Error('Backup verification failed');
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    if(!current()||db.prepare('DELETE FROM backup_pending WHERE module=? AND id=?').run(module,job.id).changes!==1)
+      throw Error('Backup generation changed');
+    const captured=new Date(Number(job.id.slice(0,13)));
+    db.prepare('UPDATE backup_state SET last=?,due=? WHERE module=?').run(captured.toISOString(),nextMonth(captured),module);
+    db.exec('COMMIT');
+  }catch(e){if(db.isTransaction)db.exec('ROLLBACK');throw e;}
+  await unlink(fileFor(job.id)).catch(()=>{});
+  progress('verified');
   return true;
 }

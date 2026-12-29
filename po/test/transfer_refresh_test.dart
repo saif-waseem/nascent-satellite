@@ -15,6 +15,106 @@ class NoLedgerWrites implements TransferData {
 }
 
 void main() {
+  test(
+    'empty source keeps existing cloud staff and rejects unstable or cross-store snapshots',
+    () async {
+      final row = <String, dynamic>{
+        'collection': 'staff',
+        'id': 'employee',
+        'body': {'id': 'employee', 'tenantId': 'shop', 'role': 'admin'},
+      };
+      Future<int> check(List<Rows> snapshots, {Rows source = const []}) =>
+          verifyPreservedCloud(
+            tenant: 'shop',
+            readCloud: () async => snapshots.removeAt(0),
+            readSource: () async => source,
+          );
+      expect(
+        await check([
+          [row],
+          [row],
+        ]),
+        1,
+      );
+      expect(await check([[], []]), 0);
+      await expectLater(
+        check([
+          [row],
+          [],
+        ]),
+        throwsStateError,
+      );
+      await expectLater(
+        check(
+          [
+            [row],
+            [row],
+          ],
+          source: [row],
+        ),
+        throwsStateError,
+      );
+      await expectLater(
+        check([
+          [row, row],
+        ]),
+        throwsStateError,
+      );
+      await expectLater(
+        check([
+          [
+            {
+              ...row,
+              'body': {'id': 'employee', 'tenantId': 'other'},
+            },
+          ],
+        ]),
+        throwsStateError,
+      );
+      await expectLater(
+        check([
+          [
+            {
+              ...row,
+              'body': {'id': 'other', 'tenantId': 'shop'},
+            },
+          ],
+        ]),
+        throwsStateError,
+      );
+    },
+  );
+  testWidgets(
+    'automatic transfer never asks the subscriber to check, pair or approve',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TransferPage(
+            tenant: 'shop',
+            module: 'pos',
+            job: {
+              'id': 'test',
+              'source': 'B',
+              'target': 'D',
+              'pending': true,
+              'ready': false,
+              'automatic': true,
+              'waived': true,
+              'autoMover': false,
+            },
+            data: NoLedgerWrites(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('لا يلزم ربط'), findsOneWidget);
+      expect(find.byType(FilledButton), findsNothing);
+      expect(find.byType(TextButton), findsNothing);
+      expect(find.byType(OutlinedButton), findsNothing);
+    },
+  );
+
   testWidgets(
     'waived B to D secondary waits without pairing or touching the ledger',
     (tester) async {
@@ -185,8 +285,9 @@ void main() {
             },
             onFinished: () async {
               refreshes++;
-              if (refreshes == 1)
+              if (refreshes == 1) {
                 throw const FormatException('تعذّر تحديث الترخيص');
+              }
             },
           ),
         ),

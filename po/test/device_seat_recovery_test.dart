@@ -148,6 +148,17 @@ void main() {
         expect(await DeviceSeat.cached('shop', 'pos'), isNull);
       },
     );
+    test('tier notices are issued once per committed change',()async{
+      replies.addAll([(200,seat),(200,{...seat,'tier':'D'}),(200,{...seat,'tier':'D'})]);
+      await DeviceSeat.reserve('shop','pos','test');
+      expect((await DeviceSeat.cached('shop','pos'))!['planNotice'],isNull);
+      await DeviceSeat.check('shop','pos');
+      final notice=(await DeviceSeat.cached('shop','pos'))!['planNotice'];
+      expect(notice['from'],'B');
+      expect(notice['to'],'D');
+      await DeviceSeat.check('shop','pos');
+      expect((await DeviceSeat.cached('shop','pos'))!['planNotice'],notice);
+    });
     test('capacity, inactive and wrong code are terminal', () async {
       for (final reason in ['capacity', 'inactive', 'activation']) {
         replies.add((403, {'reason': reason}));

@@ -275,6 +275,18 @@ class DeviceSeat {
     });
     if (!_validSeat(decision))
       throw StateError('تعذّر التحقق من استجابة الترخيص');
+    final prior = await cached(tenant,module);
+    decision.remove('planNotice');
+    if (prior != null && decision['transfer']==null) {
+      if (prior['tier']!=decision['tier']) {
+        decision['planNotice']={
+          'id': DateTime.now().microsecondsSinceEpoch.toString(),
+          'from':prior['tier'],'to':decision['tier'],
+        };
+      } else if(prior['planNotice'] is Map) {
+        decision['planNotice']=prior['planNotice'];
+      }
+    }
     await _vault.write(
       key: 'seat/$module/$tenant',
       value: jsonEncode(decision),

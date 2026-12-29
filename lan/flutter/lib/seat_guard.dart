@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'device_seat.dart';
 import 'transfer.dart';
+import 'plan_notice.dart';
 
 class SeatGuard extends StatefulWidget {
   final String tenant, module, tier;
@@ -138,7 +139,7 @@ class _SeatGuardState extends State<SeatGuard> {
     if (license?['allowed'] == true &&
         license?['tier'] == widget.tier &&
         (expiry == null || DateTime.now().isBefore(expiry)))
-      return widget.child;
+      return PlanNotice(tenant:widget.tenant,module:widget.module,license:license!,child:widget.child);
     if (!entry && !ready && error == null)
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     return Scaffold(

@@ -1,3 +1,4 @@
+import '../../../../core/providers/sync_status_provider.dart';
 import '../../../../core/providers/permissions_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -98,6 +99,11 @@ class ProductListScreen extends HookConsumerWidget {
     final searchResultsAsync = ref.watch(filteredProductsProvider);
     final productCountAsync = ref.watch(productCountProvider);
     final scrollController = useScrollController();
+    final tenantId = ref.watch(tenantIdProvider);
+    final cloud = ref.watch(tenantProvider).value?.isPosCloudAllowed == true;
+    final repo = ref.watch(productRepositoryProvider);
+    if (cloud) ref.watch(syncStatusProvider.select((s) => s.pendingWritesCount));
+    final pending = cloud ? repo.pendingProducts(tenantId) : const <String>{};
 
     useEffect(() {
       void listener() {
@@ -131,7 +137,11 @@ class ProductListScreen extends HookConsumerWidget {
               return const Center(child: Padding(padding: EdgeInsets.all(8.0), child: CircularProgressIndicator()));
             }
             final product = products[index];
-            return _ProductListTile(product: product);
+            return _ProductListTile(product: product, syncNotice: pending.contains(product.id)
+                ? 'بانتظار المزامنة'
+                : cloud && repo.needsCatalogReview(tenantId, product.id)
+                    ? 'محلي فقط · راجع الرصيد قبل البيع'
+                    : null);
           },
         ),
       );
@@ -289,7 +299,8 @@ class ProductListScreen extends HookConsumerWidget {
 
 class _ProductListTile extends ConsumerWidget {
   final ProductModel product;
-  const _ProductListTile({required this.product});
+  final String? syncNotice;
+  const _ProductListTile({required this.product, this.syncNotice});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -327,6 +338,8 @@ class _ProductListTile extends ConsumerWidget {
               overflow: TextOverflow.ellipsis,
             ),
             const SizedBox(height: 2),
+            if (syncNotice != null)
+              Text(syncNotice!, style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error)),
             ref.watch(categoriesListProvider).when(
               data: (categories) {
                 final cat = categories.where((c) => c.id == product.category || c.name == product.category).firstOrNull;

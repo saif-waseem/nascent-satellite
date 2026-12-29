@@ -1,3 +1,4 @@
+import '../widgets/receipt_copy.dart';
 import '../../../../core/providers/permissions_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -19,17 +20,26 @@ class SalesSearchScreen extends HookConsumerWidget {
     final tenantId = ref.watch(tenantIdProvider);
 
     void search(String value) async {
-      if (value.isEmpty) return;
+      if (value.trim().isEmpty || isLoading.value) return;
+      searchResult.value = null;
+      try {
       isLoading.value = true;
       final result = await ref
           .read(salesRepositoryProvider)
           .getInvoiceByReceiptNumber(tenantId, value);
+      if (!context.mounted || ref.read(tenantIdProvider) != tenantId) return;
       searchResult.value = result;
-      isLoading.value = false;
+
       if (result == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('الوصل غير موجود / Receipt not found')),
         );
+      }
+      } catch (e) {
+        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e is FormatException ? e.message : 'تعذّر البحث في سجل المبيعات')));
+      } finally {
+        if (context.mounted) isLoading.value = false;
       }
     }
 
@@ -112,7 +122,8 @@ class SalesSearchScreen extends HookConsumerWidget {
                           return Card(
                             margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                             child: ListTile(
-                              title: Text('وصل رقم: ${invoice.receiptNumber}'),
+                              leading: ReceiptCopy(invoice),
+                              title: Text('وصل رقم: ${saleReference(invoice)}'),
                               subtitle: Text('${invoice.date.toString().substring(0, 16)} | ${invoice.customerName ?? 'نقدي'}'),
                               trailing: Text('${invoice.totalAmount} ${invoice.currency ?? 'د.ع'}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
                               onTap: () => searchResult.value = invoice,
@@ -148,10 +159,11 @@ class _SalesInvoiceDetailView extends HookConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text('وصل رقم: ${invoice.receiptNumber}',
+                ReceiptCopy(invoice),
+                Text('وصل رقم: ${saleReference(invoice)}',
                     style: const TextStyle(
                         fontWeight: FontWeight.bold, fontSize: 18)),
                 Text(invoice.date.toString().substring(0, 16),

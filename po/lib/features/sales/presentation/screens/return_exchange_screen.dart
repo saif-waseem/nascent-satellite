@@ -1,3 +1,4 @@
+import '../widgets/receipt_copy.dart';
 import 'package:flutter/material.dart';
 import '../../../../core/providers/permissions_provider.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -29,7 +30,8 @@ class ReturnExchangeScreen extends HookConsumerWidget {
 
     void searchInvoice([String? code]) async {
       final receiptNum = code ?? searchController.text.trim();
-      if (receiptNum.isEmpty) return;
+      if (receiptNum.trim().isEmpty || isLoading.value) return;
+      searchedInvoice.value = null;
       
       if (code != null) searchController.text = code;
       
@@ -40,16 +42,19 @@ class ReturnExchangeScreen extends HookConsumerWidget {
       
       try {
         final result = await ref.read(salesRepositoryProvider).getInvoiceByReceiptNumber(tenantId, receiptNum);
-        if (result == null) {
-          errorMessage.value = "لم يتم العثور على الفاتورة. تأكد من رقم الوصل.";
+        if (!context.mounted || ref.read(tenantIdProvider) != tenantId) return;
+        if (result?.isReturned == true) {
+          errorMessage.value = 'هذا وصل إرجاع. أدخل رقم فاتورة البيع الأصلية.';
+        } else if (result == null) {
+          errorMessage.value = "الرقم غير موجود في سجل هذا الجهاز. تحقق من الوصل ومزامنة المبيعات.";
           searchedInvoice.value = null;
         } else {
           searchedInvoice.value = result;
         }
       } catch (e) {
-        errorMessage.value = "خطأ في البحث: $e";
+        if (context.mounted) errorMessage.value = e is FormatException ? e.message : 'تعذّر قراءة سجل المبيعات';
       } finally {
-        isLoading.value = false;
+        if (context.mounted) isLoading.value = false;
       }
     }
 
@@ -165,6 +170,7 @@ class ReturnExchangeScreen extends HookConsumerWidget {
               Expanded(
                 child: TextField(
                   controller: searchController,
+                  onSubmitted: (_) => onSearch(),
                   decoration: const InputDecoration(
                     hintText: 'رقم الوصل أو مسح باركود',
                     border: OutlineInputBorder(),
@@ -190,7 +196,8 @@ class ReturnExchangeScreen extends HookConsumerWidget {
           if (errorMessage.value != null) Padding(padding: const EdgeInsets.all(16.0), child: Text(errorMessage.value!, style: const TextStyle(color: Colors.red))),
           const Divider(height: 32),
           if (searchedInvoice.value != null) ...[
-            Text('الفاتورة الأصلية (${searchedInvoice.value!.receiptNumber})', style: const TextStyle(fontWeight: FontWeight.bold)),
+            ReceiptCopy(searchedInvoice.value!),
+            Text('الفاتورة الأصلية (${saleReference(searchedInvoice.value!)})', style: const TextStyle(fontWeight: FontWeight.bold)),
             Text('تاريخ: ${searchedInvoice.value!.date.toString().substring(0, 16)}', style: const TextStyle(color: Colors.grey, fontSize: 12)),
             const SizedBox(height: 16),
             ConstrainedBox(
@@ -208,7 +215,7 @@ class ReturnExchangeScreen extends HookConsumerWidget {
                       final tenantId = ref.watch(tenantIdProvider);
                       
                       // Calculate previous returns for this specific product in this invoice
-                      final previousReturns = salesRepo.getPreviousReturnsForInvoice(tenantId, searchedInvoice.value!.receiptNumber);
+                      final previousReturns = salesRepo.getPreviousReturnsForInvoice(tenantId, saleReference(searchedInvoice.value!));
                       int alreadyReturnedQty = 0;
                       for (final ret in previousReturns) {
                         for (final retItem in ret.items) {

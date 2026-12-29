@@ -8,6 +8,28 @@ import '../../../core/services/local_db_service.dart';
 import '../../../core/models/sync_queue_item.dart';
 import '../../products/data/product_repository.dart';
 
+String saleReference(SalesInvoiceModel sale) =>
+    sale.receiptNumber.trim().isEmpty ? sale.id : sale.receiptNumber.trim();
+
+String normalizeReceipt(String value) => value
+    .replaceAll(RegExp(r'[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]'), '')
+    .trim()
+    .replaceFirst(RegExp(r'^#\s*'), '')
+    .replaceAllMapped(RegExp('[٠-٩۰-۹]'), (m) => (m[0]!.codeUnitAt(0) & 15).toString());
+
+SalesInvoiceModel? findReceipt(Iterable<SalesInvoiceModel> sales, String tenant, String input) {
+  final key = normalizeReceipt(input);
+  if (key.isEmpty || tenant.isEmpty) return null;
+  SalesInvoiceModel? match;
+  for (final sale in sales) {
+    if (sale.tenantId != tenant || sale.status != SalesInvoiceStatus.finalized) continue;
+    if (normalizeReceipt(sale.receiptNumber) != key && sale.id != key) continue;
+    if (match != null) throw const FormatException('رقم مكرر. افتح الفاتورة المطلوبة من سجل المبيعات وراجع تاريخها.');
+    match = sale;
+  }
+  return match;
+}
+
 final salesRepositoryProvider = Provider((ref) => SalesRepository(ref));
 
 class SalesRepository {
@@ -219,6 +241,10 @@ class SalesRepository {
     required double totalExchangeAmount,
     String? staffName, String? staffId,
   }) async {
+    if (tenantId.isEmpty || originalInvoice.tenantId != tenantId ||
+        originalInvoice.isReturned || originalInvoice.status != SalesInvoiceStatus.finalized) {
+      throw StateError('اختر فاتورة بيع أصلية لهذا المتجر');
+    }
     final productRepo = _ref.read(productRepositoryProvider);
 
     // Validate the whole return before recording any local or cloud movement.
@@ -226,6 +252,12 @@ class SalesRepository {
     for (final item in originalInvoice.items) {
       final key = (item.productId, item.variantColor, item.variantSize);
       remaining.update(key, (n) => n + item.quantity, ifAbsent: () => item.quantity);
+    }
+    for (final prior in getPreviousReturnsForInvoice(tenantId, saleReference(originalInvoice))) {
+      for (final item in prior.items) {
+        final key = (item.productId, item.variantColor, item.variantSize);
+        remaining[key] = (remaining[key] ?? 0) - item.quantity;
+      }
     }
     for (final item in returnedItems) {
       final key = (item.productId, item.variantColor, item.variantSize);
@@ -241,7 +273,7 @@ class SalesRepository {
       final returnInvoice = originalInvoice.copyWith(
         addedBy: staffName ?? 'غير مسجل', addedById: staffId ?? '',
         id: 'RET-${DateTime.now().millisecondsSinceEpoch}',
-        receiptNumber: 'RET-${originalInvoice.receiptNumber}',
+        receiptNumber: 'RET-${saleReference(originalInvoice)}',
         items: returnedItems,
         totalAmount: totalReturnAmount,
         paidAmount: totalReturnAmount, // Considered as "paid back" or credited
@@ -278,7 +310,7 @@ class SalesRepository {
     if (exchangeItems.isNotEmpty) {
       final exchangeInvoice = originalInvoice.copyWith(
         id: 'EX-${DateTime.now().millisecondsSinceEpoch}',
-        receiptNumber: 'EX-${originalInvoice.receiptNumber}',
+        receiptNumber: 'EX-${saleReference(originalInvoice)}',
         items: exchangeItems,
         totalAmount: totalExchangeAmount,
         paidAmount: totalReturnAmount.clamp(0, totalExchangeAmount),
@@ -314,13 +346,7 @@ class SalesRepository {
     return _salesBox.values.where((s) => s.tenantId == tenantId && s.shiftId == shiftId).toList();
   }
   Future<SalesInvoiceModel?> getInvoiceByReceiptNumber(String tenantId, String receiptNumber) async {
-    try {
-      return _salesBox.values.firstWhere(
-        (s) => s.tenantId == tenantId && s.receiptNumber == receiptNumber,
-      );
-    } catch (e) {
-      return null;
-    }
+    return findReceipt(_salesBox.values, tenantId, receiptNumber);
   }
 
   Future<List<SalesInvoiceModel>> getSalesByCustomer(String tenantId, String customerId) async {
@@ -331,7 +357,7 @@ class SalesRepository {
     return _salesBox.values.where((s) => 
       s.tenantId == tenantId && 
       s.isReturned && 
-      (s.receiptNumber == 'RET-$receiptNumber' || s.receiptNumber.contains(receiptNumber))
+      normalizeReceipt(s.receiptNumber) == 'RET-${normalizeReceipt(receiptNumber)}'
     ).toList();
   }
 }

@@ -1,3 +1,4 @@
+import 'package:uuid/uuid.dart';
 import 'package:shared_models/src/widgets/product_entry_options.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -208,7 +209,7 @@ class ProductFormScreen extends HookConsumerWidget {
       final totalStock = savedVariants.isEmpty ? int.tryParse(stockController.text) ?? 0
           : savedVariants.fold<int>(0,(sum,v)=>sum+v.stock);
       final draftProduct = (product ?? ProductModel(
-        id: '', tenantId: tenantId, name: '', category: '', description: '', price: 0.0,
+        id: const Uuid().v4(), tenantId: tenantId, name: '', category: '', description: '', price: 0.0,
       )).copyWith(
         name: nameController.text.trim(),
         description: descriptionController.text.trim(),
@@ -243,6 +244,9 @@ class ProductFormScreen extends HookConsumerWidget {
         isLoading.value = true;
         final repo = ref.read(productRepositoryProvider);
         await repo.saveProduct(tenantId, newProduct);
+        if (!context.mounted) return;
+        final waiting = ref.read(tenantProvider).value?.isPosCloudAllowed == true &&
+            repo.pendingProducts(tenantId).contains(newProduct.id);
         
         final staff = ref.read(currentStaffProvider);
         ref.read(auditRepositoryProvider).log(
@@ -259,7 +263,7 @@ class ProductFormScreen extends HookConsumerWidget {
 
         if (context.mounted) {
           Navigator.pop(context);
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم الحفظ بنجاح')));
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(waiting ? 'حُفظ على هذا الجهاز، والمزامنة معلّقة' : 'تم الحفظ بنجاح')));
         }
       } catch (e) {
         if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('خطأ: $e')));

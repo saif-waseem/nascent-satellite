@@ -41,6 +41,27 @@ class ProductRepository {
   bool _onLan(String id) => id.isNotEmpty && id != 'local_default' && LocalDbService.getBox<TenantModel>('tenants').get(id)?.usesPosLanMaster == true;
   final _refreshes = <String,Future<List<ProductModel>>>{};
 
+  // Both snapshots matter. An upload may finish while a stale GET is in flight.
+  Set<String> pendingProducts(String tenant) {
+    final ids = <String>{};
+    for (final item in LocalDbService.getBox<SyncQueueItem>('sync_queue').values) {
+      if ((item.data['tenantId'] ?? item.data['_queueTenant']) != tenant) continue;
+      if (item.collectionPath.startsWith('products/') || item.collectionPath.startsWith('catalog/')) {
+        ids.add(item.collectionPath.split('/').last);
+      }
+      final lines = item.data['_stockMovements'];
+      if (lines is List) {
+        for (final line in lines.whereType<Map>()) {
+          if (line['product'] is String) ids.add(line['product'] as String);
+        }
+      }
+    }
+    return ids;
+  }
+
+  final _unconfirmed = <String, Set<String>>{};
+  bool needsCatalogReview(String tenant, String id) => _unconfirmed[tenant]?.contains(id) ?? false;
+
   Future<List<ProductModel>> getProducts(String tenantId, {int limit = 50}) =>
       _refreshes.putIfAbsent(tenantId, () => _refreshProducts(tenantId)
           .whenComplete(() { _refreshes.remove(tenantId); }));
@@ -64,6 +85,7 @@ class ProductRepository {
 
     // 2. Fetch from remote in background (if online)
     try {
+      final pending = pendingProducts(tenantId);
       final beforeRead = {for (final p in _box.values.where((p)=>p.tenantId==tenantId)) p.id:p};
       bool changedLocally(String id) => !identical(beforeRead[id], _box.get(id));
       List<ProductModel> remoteProducts;
@@ -98,32 +120,23 @@ class ProductRepository {
       remoteProducts = results.map(ProductModel.fromJson).toList();
       }
       
-      // Update cache (Merge strategy)
-      final syncQueueBox = LocalDbService.getBox<SyncQueueItem>('sync_queue');
-      final pending = <String>{for(final item in syncQueueBox.values)
-        if(item.collectionPath.startsWith('products/') || item.collectionPath.startsWith('catalog/')) item.collectionPath.split('/').last,
-        for(final item in syncQueueBox.values) if(item.data['_stockMovements'] is List)
-          for(final movement in item.data['_stockMovements'] as List) movement['product'] as String};
-      if(primary){
-        final ids=remoteProducts.map((p)=>p.id).toSet();
-        for(final p in _box.values.where((p)=>p.tenantId==tenantId && !ids.contains(p.id) && !pending.contains(p.id) && !changedLocally(p.id)).toList()){
-          await _box.delete(p.id);
-        }
+      // A missing row is not evidence of deletion. Never evict a local
+      // product on a partial/empty list or replay it as a new cloud sale.
+      pending.addAll(pendingProducts(tenantId));
+      if (primary) {
+        final seen = remoteProducts.where((p) => p.tenantId == tenantId).map((p) => p.id).toSet();
+        _unconfirmed[tenantId] = beforeRead.keys.where((id) =>
+          !seen.contains(id) && !pending.contains(id) && !changedLocally(id)).toSet();
       }
-      for (var p in remoteProducts) {
-        if(pending.contains(p.id) || changedLocally(p.id)){
-          continue;
-        }
-
+      for (final p in remoteProducts) {
+        if (p.tenantId != tenantId || p.id.isEmpty || pending.contains(p.id) || changedLocally(p.id)) continue;
         final local = _box.get(p.id);
+        // A backup may be older than a local edit or an archive decision.
+        if (local != null && (!primary || local.tenantId != tenantId)) continue;
         if (local == null || local.toJson().toString() != p.toJson().toString()) {
           await _box.put(p.id, p);
         }
       }
-      
-      // Cleanup locally deleted products that still exist in Firestore (optional but usually handled by archiving)
-      
-      remoteProducts.sort((a, b) => a.name.compareTo(b.name));
       return _box.values.where((p)=>p.tenantId==tenantId&&!p.isArchived).toList()..sort((a,b)=>a.name.compareTo(b.name));
     } catch (e) {
       debugPrint('Offline/Error fetching products: $e');
@@ -136,20 +149,15 @@ class ProductRepository {
     final service = _ref.read(cashierStockProvider);
     if (!await service.linked(tenant)) return products;
     try {
+      final pending = pendingProducts(tenant);
       final balances = await service.balances(tenant, products.where((p) => p.variants.isEmpty).map((p) => p.id));
-      final pending = <String>{};
-      for (final item in LocalDbService.getBox<SyncQueueItem>('sync_queue').values) {
-        if (item.collectionPath.startsWith('catalog/') && item.data['tenantId'] == tenant) pending.add(item.collectionPath.split('/').last);
-        final lines = item.data['_stockMovements'];
-        if (lines is List && item.data['tenantId'] == tenant) {
-          for (final line in lines) { pending.add(line['product'] as String); }
-        }
-      }
+      pending.addAll(pendingProducts(tenant));
       final merged = <ProductModel>[];
       for (final p in products) {
-        final local = _box.get(p.id) ?? p;
+        final local = _box.get(p.id);
+        if (local == null || local.tenantId != tenant || local.isArchived) continue;
         final quantity = balances[p.id];
-        if (pending.contains(p.id) || quantity == null || local.variants.isNotEmpty) {
+        if (!identical(p, local) || pending.contains(p.id) || quantity == null || local.variants.isNotEmpty) {
           merged.add(local);
         } else {
           final updated = local.copyWith(stockQuantity: quantity, inStock: quantity > 0);
@@ -204,7 +212,12 @@ class ProductRepository {
     await saveProduct(tenant,ProductCatalog.decode(row),recordUndo:false,undoExpected:Map<String,dynamic>.from(entry['expected'] as Map));
   }
   Future<void> saveProduct(String tenantId, ProductModel product,{String? batchId,bool recordUndo=true,bool validatedImport=false,Map<String,dynamic>? undoExpected}) async {
-    final productId = product.id.isEmpty ? DateTime.now().millisecondsSinceEpoch.toString() : product.id;
+    if (tenantId.isEmpty || (product.tenantId.isNotEmpty && product.tenantId != tenantId)) {
+      throw StateError('تعذّر تحديد متجر المنتج');
+    }
+    final productId = product.id.isEmpty ? const Uuid().v4() : product.id;
+    final owner = _box.get(productId)?.tenantId;
+    if (owner != null && owner != tenantId) throw StateError('معرّف المنتج مستخدم في متجر آخر');
     
     // Force integrity before saving
     final productWithIntegrity = validatedImport || undoExpected != null ? product : _ensureDataIntegrity(product);
@@ -292,7 +305,9 @@ class ProductRepository {
 
     if (LocalDbService.storesOnlyLocally(tenantId) || !_ref.read(syncStatusProvider).isCloudAllowed) return null;
       
-    try {return (await ProductCatalog.read(tenantId,barcode:barcode)).where((p)=>!p.isArchived).firstOrNull;}catch(_){}
+    bool usable(ProductModel p) => p.tenantId == tenantId && p.barcode == barcode &&
+        !p.isArchived && !_box.containsKey(p.id) && !pendingProducts(tenantId).contains(p.id);
+    try {return (await ProductCatalog.read(tenantId,barcode:barcode)).where(usable).firstOrNull;}catch(_){}
     try {
       final query = {
         'where': {
@@ -310,6 +325,7 @@ class ProductRepository {
       final results = await _restService.runQuery('products', query);
       if (results.isEmpty) return null;
       final p = ProductModel.fromJson(results.first);
+      if (!usable(p)) return null;
       await _box.put(p.id, p);
       return p;
     } catch (e) {
@@ -324,7 +340,7 @@ class ProductRepository {
 
   Future<void> updateStock(String tenantId, String productId, int adjustment, {bool invoiceMovement=false,String? color, String? size, String? warehouseName, double? priceOverride}) async {
     final product = _box.get(productId);
-    if (product == null) return;
+    if (product == null || product.tenantId != tenantId) return;
 
     List<ProductVariant> updatedVariants = List.from(product.variants);
     bool variantFound = false;
@@ -535,7 +551,7 @@ class ProductRepository {
 
   Future<void> updateProductFields(String tenantId, String productId, Map<String, dynamic> fields) async {
     final product = _box.get(productId);
-    if (product == null) return;
+    if (product == null || product.tenantId != tenantId) return;
     
     // This is a bit tricky with copyWith, but we can use the model's toJson/fromJson if needed
     // or just handle common fields. For now, let's assume it's for stock/status.

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>فحص سجل منتجات الكاشير | GD ART</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f6fa;color:#142d42;font:17px/1.7 Tahoma,Arial;margin:4vh auto;padding:0 16px;max-width:920px}main{background:white;border:1px solid #d8e2eb;border-radius:16px;padding:clamp(14px,4vw,36px)}h1{font-size:1.45em;margin:8px 0}small{color:#057666;font-weight:bold}label{display:block;font-weight:bold;margin:16px 0 4px}input,button{font:inherit;padding:8px 12px;border-radius:8px;border:1px solid #bcccdc;max-width:100%}input{direction:ltr;width:100%}button{background:#174f85;color:white;margin-top:14px;cursor:pointer}button:disabled{opacity:.5}aside{background:#fff3d9;border-radius:8px;padding:12px}table{width:100%;border-collapse:collapse;text-align:right}td,th{padding:9px;border-bottom:1px solid #dde5ef}section{overflow:auto}output{display:block;font-weight:bold;margin:15px 0}code{overflow-wrap:anywhere}
+</style><main>
+<small>GD ART · فحص محلي دون اتصال</small>
+<h1>استخرج المنتجات من سجل التراجع</h1>
+<p>أغلق الكاشير وانسخ مجلد <code dir="ltr">%APPDATA%\com.nascent\pos_app</code> كاملاً إلى مكان آمن. اختر ملف <code>shared_preferences.json</code> من النسخة. تبقى البيانات داخل هذا الجهاز.</p>
+<aside>هذه آخر قيم مدخلة في سجل التعديلات. قد يكون منتج محذوفاً عمداً أو تغيّر رصيده بالبيع. راجع الكميات قبل اعتمادها. لا تغيّر هذه الأداة بيانات الكاشير.</aside>
+<label for="tenant">معرّف المتجر</label><input id="tenant" autocomplete="off" spellcheck="false">
+<label for="prefs">نسخة ملف الإعدادات</label><input id="prefs" type="file" accept=".json">
+<button id="read">فحص النسخة</button> <button id="download" disabled>حفظ المنتجات للمراجعة (JSON)</button>
+<output id="status" aria-live="polite"></output><section><table><thead><tr><th>المنتج</th><th>الباركود</th><th>السعر المدخل</th><th>الكمية المدخلة</th><th>السجل</th></tr></thead><tbody id="rows"></tbody></table></section></main>
+<script>
+function recover(prefs,tenant) {
+  if (!tenant || !prefs || Array.isArray(prefs) || typeof prefs!=='object') throw Error();
+  const prefix='catalog_undo/cashier/'+encodeURIComponent(tenant)+'/';
+  const entries=Object.entries(prefs).map(([k,v])=>[k.replace(/^flutter\./,''),v])
+    .filter(([k])=>k.startsWith(prefix)).sort(([a],[b])=>Number(a.split('/')[3])-Number(b.split('/')[3]));
+  const fields=new Set('name category description price old_price purchase_price wholesale_price stock_quantity min_stock_level unit barcode images video_url rating sales_count in_stock is_offer is_featured_deal is_daily_starred colors sizes variants is_archived last_supplier_id expiry_date discount_percentage'.split(' '));
+  const byId=new Map();let skipped=0;
+  for(const [key,value] of entries){
+    try{
+      if(!/^\d+\/[^/]+$/.test(key.slice(prefix.length)))throw Error();
+      const e=typeof value==='string'?JSON.parse(value):value;
+      if(!e || typeof e.id!=='string'||!e.id||!e.expected||typeof e.expected!=='object'||Array.isArray(e.expected))throw Error();
+      const patch=Object.fromEntries(Object.entries(e.expected).filter(([k])=>fields.has(k)));
+      if(!Object.keys(patch).length)throw Error();
+      const row=byId.get(e.id)||{id:e.id,tenant_id:tenant};
+      Object.assign(row,patch);
+      byId.set(e.id,row);
+    }catch{skipped++}
+  }
+  return {reviewOnly:true,tenant,skipped,products:[...byId.values()]};
+}
+const el=id=>document.getElementById(id);
+let result=null,seq=0;
+function clearView(){seq++;result=null;el('rows').replaceChildren();el('download').disabled=true;el('status').textContent=''}
+el('tenant').oninput=el('prefs').onchange=clearView;
+el('read').onclick=async()=>{
+  clearView();const current=seq,tenant=el('tenant').value.trim(),file=el('prefs').files[0];
+  if(!tenant||!file){el('status').textContent='أدخل المعرّف واختر الملف أولاً.';return}
+  try{
+    const prefs=JSON.parse((await file.text()).replace(/^\uFEFF/,''));
+    if(current!==seq)return;
+    result=recover(prefs,tenant);
+    for(const row of result.products){
+      const tr=document.createElement('tr');
+      for(const v of [row.name,row.barcode,row.price,row.stock_quantity,row.is_archived?'مؤرشف':row.name&&row.price!=null&&row.stock_quantity!=null?'يحتاج مطابقة':'ناقص']){
+        const td=document.createElement('td');td.textContent=String(v??'—');tr.append(td)
+      }
+      el('rows').append(tr)
+    }
+    el('status').textContent='عدد المنتجات المستخرجة '+result.products.length+'، والسجلات غير المقروءة '+result.skipped+(result.products.length?'':' . احتفظ بملفات قاعدة الكاشير للفحص.');
+    el('download').disabled=!result.products.length;
+  }catch{if(current===seq)el('status').textContent='تعذرت قراءة النسخة. احتفظ بالملف الأصلي دون تعديل.'}
+};
+el('download').onclick=()=>{
+  if(!result?.products.length)return;
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
+  a.download='cashier-review-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+};
+</script></html>

@@ -11,6 +11,11 @@ String activationMessage(Object e) {
   return 'تعذّر الاتصال بخدمة التفعيل. تحقّق من الإنترنت وحاول مجدداً.';
 }
 
+String cashierSeatMessage(SeatDenied error, String shop) {
+  if (error.reason != 'capacity') return error.message;
+  return 'جميع مقاعد الكاشير لمتجر «$shop» مستخدمة. تأكد من رمز المتجر أو راجع المسؤول لزيادة عدد الأجهزة.';
+}
+
 String normalizePosCode(String input) => input
     .trim()
     .replaceAll(RegExp('[\u200e\u200f\u061c\u200b\ufeff]'), '')
@@ -76,7 +81,11 @@ Future<bool> activateCashier(
   if (!ref.context.mounted ||
       !await approveCashierTarget(expectedTenant, tenant.id, confirmSwitch) ||
       !ref.context.mounted) return false;
-  await DeviceSeat.reserve(tenant.id,'pos',normalizePosCode(input));
+  try {
+    await DeviceSeat.reserve(tenant.id,'pos',normalizePosCode(input));
+  } on SeatDenied catch (error) {
+    throw SeatDenied(cashierSeatMessage(error,tenant.name),reason:error.reason);
+  }
   await LocalDbService.getBox<TenantModel>('tenants').put(tenant.id, tenant);
   if (!ref.context.mounted) return false;
   await ref.read(tenantIdProvider.notifier).setTenantId(tenant.id);

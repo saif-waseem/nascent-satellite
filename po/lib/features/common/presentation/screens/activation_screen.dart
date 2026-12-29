@@ -82,7 +82,7 @@ class ActivationScreen extends HookConsumerWidget {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     prefixIcon: const Icon(Icons.key),
-                    errorMaxLines: 4,
+                    errorMaxLines: 6,
                     errorText: errorMessage.value,
                   ),
                   onChanged: (_) {
@@ -116,8 +116,7 @@ class ActivationScreen extends HookConsumerWidget {
                           ),
                   ),
                 ),
-                const SizedBox(height: 16),
-                const Text('الباقة A اشتراك مدفوع للحفظ المحلي على جهاز واحد.'),
+
               ],
             ),
           ),

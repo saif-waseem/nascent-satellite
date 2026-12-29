@@ -16,6 +16,12 @@ class Issuer extends FirestoreRestService {
 }
 
 void main() {
+  test('capacity identifies the store without implying that every code is tier A', () {
+    final text = cashierSeatMessage(SeatDenied('full',reason:'capacity'),'shop');
+    expect(text, contains('shop'));
+    expect(text, isNot(contains('الباقة A')));
+    expect(cashierSeatMessage(SeatDenied('denied'),'shop'),'denied');
+  });
   test('saved tenant never overrides the issuer or switches silently', () async {
     expect(await approveCashierTarget(null, 'store name', null), isTrue);
     expect(await approveCashierTarget('store name', 'store name', null), isTrue);

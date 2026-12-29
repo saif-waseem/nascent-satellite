@@ -18,7 +18,8 @@ class TemporaryLicenseFailure implements Exception {
 
 class SeatDenied implements Exception {
   final String message;
-  SeatDenied(this.message);
+  final String? reason;
+  SeatDenied(this.message, {this.reason});
   @override
   String toString() => message;
 }
@@ -137,7 +138,7 @@ class DeviceSeat {
           case 'transfer_required':
             throw StateError('توجد أجهزة مفعلة. استخدم نقل بيانات الاشتراك لتغيير الباقة.');
           case 'capacity':
-            throw SeatDenied('اكتمل عدد الأجهزة المسموح بها في هذا الاشتراك');
+            throw SeatDenied('اكتمل عدد الأجهزة المسموح بها في هذا الاشتراك', reason: 'capacity');
           case 'revoked':
             throw SeatDenied('ألغى السوبر أدمن تفعيل هذا الجهاز');
           case 'inactive':

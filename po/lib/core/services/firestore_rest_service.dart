@@ -294,9 +294,11 @@ class FirestoreRestService {
     if (value is double) return {'doubleValue': value};
     if (value is bool) return {'booleanValue': value};
     if (value is DateTime) return {'timestampValue': value.toUtc().toIso8601String()};
-    if (value is Map<String, dynamic>) {
+    // Hive decodes nested maps with dynamic keys after restarting the app.
+    if (value is Map) {
       final fields = <String, dynamic>{};
       value.forEach((k, v) {
+        if (k is! String) throw const FormatException('Invalid queued field name');
         final m = _mapValue(v);
         if (m != null) fields[k] = m;
       });

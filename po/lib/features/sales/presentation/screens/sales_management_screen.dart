@@ -1,3 +1,4 @@
+import '../widgets/receipt_copy.dart';
 import 'package:gd_lan/gd_lan.dart';
 import 'package:flutter/material.dart';
 
@@ -1358,7 +1359,7 @@ class _CartFooter extends HookConsumerWidget {
         ref.invalidate(pagedGeneralProductsProvider);
         ref.invalidate(productsFutureProvider);
         
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$saveMessage. رقم الوصل: ${invoiceToSave.receiptNumber}')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Row(children: [Expanded(child: Text('$saveMessage. رقم الوصل: ${invoiceToSave.receiptNumber}')),ReceiptCopy(invoiceToSave)])));
         ref.read(salesSessionProvider.notifier).closeSession(ref.read(salesSessionProvider).activeIndex);
         if (isMobile) Navigator.pop(context);
       }

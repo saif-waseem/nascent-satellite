@@ -1,3 +1,5 @@
+import '../../data/sales_repository.dart';
+import '../widgets/receipt_copy.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -21,8 +23,9 @@ class SalesInvoiceDetailScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('تفاصيل الفاتورة: ${invoice.receiptNumber}'),
+        title: Text('تفاصيل الفاتورة: ${saleReference(invoice)}'),
         actions: [
+          ReceiptCopy(invoice),
           IconButton(
             icon: const Icon(Icons.print),
             onPressed: () {

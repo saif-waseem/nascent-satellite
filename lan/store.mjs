@@ -24,6 +24,10 @@ export class LanStore {
       this.db.close();
       throw Error('This database belongs to another shop');
     }
+    // Keep historical shifts out of the live check; never cache attendance results.
+    this.db.exec(`CREATE INDEX IF NOT EXISTS attendance_open_staff
+      ON documents(json_extract(body,'$.staffId'),id)
+      WHERE collection='attendance' AND body IS NOT NULL AND json_extract(body,'$.checkOut') IS NULL`);
     this.tenant = tenant;
   }
   // Called inside the same BEGIN IMMEDIATE transaction as the write or import.

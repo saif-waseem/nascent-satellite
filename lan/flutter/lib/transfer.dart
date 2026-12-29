@@ -267,9 +267,14 @@ class _TransferPageState extends State<TransferPage> {
     }
   }
 
+  bool get waitingForMover => job['waived']==true && job['selected']!=true &&
+      (job['claimed']==true ||
+        (networkTier(source) && !masterConfigured(widget.tenant)) ||
+        (networkTier(target) && !Platform.isWindows));
+
   Future<void> ready() async {
     await updateStatus();
-    if(done || !mounted || job['ready']==true) return;
+    if(done || !mounted || job['ready']==true || waitingForMover) return;
     await widget.data.checkPending();
     if (source == 'D') {
       final local = await read('A');
@@ -464,7 +469,11 @@ class _TransferPageState extends State<TransferPage> {
           Text(
             'من ${source.replaceAll('_MONTHLY', '')} إلى ${target.replaceAll('_MONTHLY', '')}',
           ),
-          const Text(
+          if(!done && waitingForMover)
+            Text(networkTier(source)||networkTier(target)
+              ? 'أكمل النقل من الحاسبة الرئيسية على Windows دون انتظار بقية الأجهزة. لا يحتاج هذا الجهاز إلى ربط أو تأكيد. أوقف البيع حتى اكتمال النقل.'
+              : 'النقل جارٍ على جهاز آخر دون انتظار بقية الأجهزة. لا يحتاج هذا الجهاز إلى ربط أو تأكيد. أوقف البيع حتى اكتمال النقل.')
+          else if(!done) const Text(
             'أوقف البيع على جميع الأجهزة إلى حين اكتمال النقل. اختر جهازاً واحداً لإتمامه بعد مراجعة الأرصدة.',
           ),
           if (source == 'D')
@@ -475,7 +484,12 @@ class _TransferPageState extends State<TransferPage> {
               ? Text('رمز هذا الجهاز: ${snapshot.data}')
               : const SizedBox.shrink(),
           ),
-          if (!busy && !done) ...[
+          if (!busy && !done && waitingForMover)
+            TextButton(
+              onPressed: () => run(updateStatus),
+              child: const Text('تحديث الحالة'),
+            )
+          else if (!busy && !done) ...[
             if(job['waived']==true)
               const Text('سمح سوبر أدمن بالمتابعة دون انتظار بقية الأجهزة. استخدم الجهاز الذي يحمل البيانات.')
             else if(job['ready']!=true && job['remaining']!=null)

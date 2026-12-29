@@ -16,6 +16,48 @@ class NoLedgerWrites implements TransferData {
 
 void main() {
   testWidgets(
+    'waived B to D secondary waits without pairing or touching the ledger',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      var finished = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TransferPage(
+            tenant: 'shop',
+            module: 'pos',
+            job: {
+              'id': '1',
+              'source': 'B',
+              'target': 'D',
+              'pending': true,
+              'ready': false,
+              'waived': true,
+              'claimed': true,
+              'selected': false,
+              'remaining': 3,
+            },
+            data: NoLedgerWrites(),
+            readStatus: () async => {'pending': false},
+            onFinished: () async {
+              finished++;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('لا يحتاج هذا الجهاز إلى ربط'),
+        findsOneWidget,
+      );
+      expect(find.text('ربط هذا الجهاز بالرئيسية'), findsNothing);
+      expect(find.text('فحص المعلّقات وتأكيد جاهزية هذا الجهاز'), findsNothing);
+      await tester.tap(find.text('تحديث الحالة'));
+      await tester.pumpAndSettle();
+      expect(finished, 1);
+    },
+  );
+
+  testWidgets(
     'automatic request rechecks the server and stops on cancellation without writes',
     (tester) async {
       FlutterSecureStorage.setMockInitialValues({});

@@ -189,7 +189,7 @@ class CompactSale extends HookConsumerWidget {
     required this.chooseCustomer,
   });
   final sm.SalesInvoiceModel invoice;
-  final String shiftId;
+  final String? shiftId;
   final VoidCallback chooseCustomer;
   @override
   Widget build(BuildContext context, WidgetRef ref) {

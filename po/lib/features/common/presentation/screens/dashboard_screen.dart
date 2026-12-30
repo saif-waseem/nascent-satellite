@@ -188,7 +188,7 @@ class DashboardScreen extends HookConsumerWidget {
                       )).toList(),
                       onChanged: (val) async {
                         if (val != null) {
-                          if (currentStaff != null) {
+                          if (currentStaff != null && ref.read(shiftRequiredProvider)) {
                             final activeShift = await ref.read(shiftRepositoryProvider).getActiveShift(tenantId, currentStaff.id);
                             if (activeShift != null) {
                               if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('يرجى إغلاق شفت الموظف الحالي أولاً.')));
@@ -487,6 +487,8 @@ class DashboardScreen extends HookConsumerWidget {
               color: Colors.blueGrey,
               onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const BarcodePrintingScreen())),
             ),
+            if (ref.watch(shiftRequiredProvider) ||
+                ref.watch(localShiftProvider((tenantId: tenantId, staffId: staffId))) != null)
             'shifts': _DashboardCard(
               title: 'إدارة الشفتات',
               subtitle: 'فتح وإغلاق وردية العمل',

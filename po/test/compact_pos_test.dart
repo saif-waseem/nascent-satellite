@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:pos_app/features/staff/presentation/widgets/shift_requirement_tile.dart';
 import 'package:pos_app/features/staff/data/shift_repository.dart';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -37,7 +39,10 @@ class LocalProducts extends Fake implements ProductRepository {
   ];
 }
 
-Future<ProviderContainer> setup() async {
+Future<ProviderContainer> setup({
+  bool manager = false,
+  bool noShift = false,
+}) async {
   SharedPreferences.setMockInitialValues({'tenant_id': 'a'});
   final prefs = await SharedPreferences.getInstance();
   final c = ProviderContainer(
@@ -47,21 +52,25 @@ Future<ProviderContainer> setup() async {
         tenantId: 'a',
         staffId: 'worker',
       )).overrideWith(
-        (ref) async => ShiftSessionModel(
-          id: 's',
-          tenantId: 'a',
-          staffId: 'worker',
-          staffName: 'Test',
-          startTime: DateTime(2026),
-          openingBalance: 0,
-        ),
+        (ref) async => noShift
+            ? null
+            : ShiftSessionModel(
+                id: 's',
+                tenantId: 'a',
+                staffId: 'worker',
+                staffName: 'Test',
+                startTime: DateTime(2026),
+                openingBalance: 0,
+              ),
       ),
       tenantProvider.overrideWith((_) async => null),
       warehousesMetaProvider.overrideWith((_) async => []),
       availableWarehousesProvider.overrideWith((_) async => ['Main']),
       categoriesProvider.overrideWith((_) => Stream.value(<CategoryModel>[])),
       suppliersFutureProvider.overrideWith((_) async => []),
-      permissionsProvider.overrideWithValue(<PosPermission>{}),
+      permissionsProvider.overrideWithValue(<PosPermission>{
+        if (manager) PosPermission.manageSettings,
+      }),
       productRepositoryProvider.overrideWithValue(LocalProducts()),
     ],
   );
@@ -221,6 +230,91 @@ void main() {
     expect(c.read(salesSessionProvider).sessions.length, 1);
     expect(t.takeException(), isNull);
   });
+  testWidgets(
+    'manager can require a shift only on the current register and shop',
+    (t) async {
+      size(t, 960, 540);
+      final c = await setup(manager: true, noShift: true);
+      final prefs = c.read(sharedPreferencesProvider);
+      await prefs.setBool('pos.table.a', true);
+      c
+          .read(currentStaffProvider.notifier)
+          .set(
+            StaffMemberModel(
+              id: 'worker',
+              tenantId: 'a',
+              name: 'Test',
+              roleName: 'admin',
+              createdAt: DateTime(2026),
+            ),
+          );
+      Future<void> show(Widget view) async {
+        await t.pumpWidget(host(c, view));
+        await t.pumpAndSettle();
+      }
+
+      await show(const POSCheckoutView());
+      expect(t.widget<CompactSale>(find.byType(CompactSale)).shiftId, isNull);
+      await show(const ShiftRequirementTile());
+      await t.tap(find.byType(Switch));
+      await t.pumpAndSettle();
+      expect(prefs.getBool(shiftRequirementKey('a')), true);
+      expect(prefs.getBool(shiftRequirementKey('b')), isNull);
+      await show(const POSCheckoutView());
+      expect(find.text('بدء الشفت الآن'), findsOneWidget);
+      await show(const ShiftRequirementTile());
+      await t.tap(find.byType(Switch));
+      await t.pumpAndSettle();
+      await show(const POSCheckoutView());
+      expect(find.byType(CompactSale), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'employee cannot change policy and legacy open shift remains linked',
+    (t) async {
+      size(t, 960, 540);
+      final c = await setup();
+      final prefs = c.read(sharedPreferencesProvider);
+      await prefs.setBool('pos.table.a', true);
+      await prefs.setString(
+        'active_shift_session',
+        jsonEncode(
+          ShiftSessionModel(
+            id: 'previous',
+            tenantId: 'a',
+            staffId: 'worker',
+            staffName: 'Test',
+            startTime: DateTime(2026),
+            openingBalance: 12,
+          ).toJson(),
+        ),
+      );
+      expect(ShiftRepository.cachedShift(prefs, 'b', 'worker'), isNull);
+      expect(ShiftRepository.cachedShift(prefs, 'a', 'other'), isNull);
+      c
+          .read(currentStaffProvider.notifier)
+          .set(
+            StaffMemberModel(
+              id: 'worker',
+              tenantId: 'a',
+              name: 'Test',
+              roleName: 'cashier',
+              createdAt: DateTime(2026),
+            ),
+          );
+      await t.pumpWidget(host(c, const ShiftRequirementTile()));
+      expect(find.byType(Switch), findsNothing);
+      await t.pumpWidget(host(c, const POSCheckoutView()));
+      await t.pumpAndSettle();
+      expect(
+        t.widget<CompactSale>(find.byType(CompactSale)).shiftId,
+        'previous',
+      );
+    },
+  );
+
   testWidgets('table sells into current draft only, at 960 width', (t) async {
     size(t, 960, 540);
     final c = await setup();

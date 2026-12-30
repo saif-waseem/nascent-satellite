@@ -29,9 +29,17 @@ class ShiftManagementDialog extends HookConsumerWidget {
 
     return activeShiftAsync.when(
       data: (shift) {
+        if (shift == null && !ref.watch(shiftRequiredProvider)) {
+          return AlertDialog(
+            title: const Text('البيع دون وردية'),
+            content: const Text('يمكنك البيع مباشرة دون فتح وردية.'),
+            actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('حسناً'))],
+          );
+        }
         return shift == null 
             ? _StartShiftDialog(tenantId: tenantId, staff: staff, onStarted: () {
                 // Refresh the provider
+                ref.invalidate(localShiftProvider((tenantId: tenantId, staffId: staff.id)));
                 ref.invalidate(activeShiftFutureProvider((tenantId: tenantId, staffId: staff.id)));
               }) 
             : _CloseShiftDialog(shift: shift);
@@ -101,6 +109,7 @@ class _StartShiftDialog extends HookConsumerWidget {
                 status: 'open',
               );
               await ref.read(shiftRepositoryProvider).startShift(shift);
+              ref.invalidate(localShiftProvider((tenantId: tenantId, staffId: staff.id)));
               ref.invalidate(activeShiftFutureProvider((tenantId: tenantId, staffId: staff.id)));
 
               // Log the action
@@ -198,6 +207,7 @@ class _CloseShiftDialog extends HookConsumerWidget {
                 expectedCash: expected, 
                 salesSummary: salesSummaryData.value,
               );
+              ref.invalidate(localShiftProvider((tenantId: shift.tenantId, staffId: shift.staffId)));
               ref.invalidate(activeShiftFutureProvider((tenantId: shift.tenantId, staffId: shift.staffId)));
               ref.invalidate(shiftHistoryFutureProvider(shift.tenantId));
 
@@ -304,6 +314,7 @@ class _CloseShiftDialog extends HookConsumerWidget {
                   expectedCash: expectedCash, 
                   salesSummary: salesSummaryData.value,
                 );
+                ref.invalidate(localShiftProvider((tenantId: shift.tenantId, staffId: shift.staffId)));
                 ref.invalidate(activeShiftFutureProvider((tenantId: shift.tenantId, staffId: shift.staffId)));
                 ref.invalidate(shiftHistoryFutureProvider(shift.tenantId));
                 

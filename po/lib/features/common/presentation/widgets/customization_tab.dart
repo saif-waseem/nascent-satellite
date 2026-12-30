@@ -1,3 +1,4 @@
+import '../../../staff/presentation/widgets/shift_requirement_tile.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -52,6 +53,7 @@ class CustomizationTab extends HookConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              const ShiftRequirementTile(),
               const Text('تخصيص القوالب والمزامنة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
               const SizedBox(height: 24),
 

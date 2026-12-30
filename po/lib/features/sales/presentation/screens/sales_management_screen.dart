@@ -86,16 +86,20 @@ class POSCheckoutView extends HookConsumerWidget {
       prefs.setBool(displayKey, table.value);
     });
 
-    // If no staff logged in or no active shift, show shift management
+    // Staff identification remains mandatory even when shifts are optional.
     if (staff == null) {
       return const Center(child: Text('يرجى اختيار الموظف أولاً من الإعدادات'));
     }
 
-    final activeShiftAsync = ref.watch(activeShiftFutureProvider((tenantId: tenantId, staffId: staff.id)));
+    final requireShift = ref.watch(shiftRequiredProvider);
+    final owner = (tenantId: tenantId, staffId: staff.id);
+    final activeShiftAsync = requireShift
+        ? ref.watch(activeShiftFutureProvider(owner))
+        : AsyncData<sm.ShiftSessionModel?>(ref.watch(localShiftProvider(owner)));
 
     return activeShiftAsync.when(
       data: (shift) {
-        if (shift == null) {
+        if (requireShift && shift == null) {
           return Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -123,7 +127,7 @@ class POSCheckoutView extends HookConsumerWidget {
           final invoice = sessionState.activeInvoice;
           return Column(children: [
             tabs,
-            Expanded(child: CompactSale(key: ValueKey(invoice.id), invoice: invoice, shiftId: shift.id,
+            Expanded(child: CompactSale(key: ValueKey(invoice.id), invoice: invoice, shiftId: shift?.id,
               chooseCustomer: () => _showCustomerPicker(context, ref, sessionManager))),
           ]);
         }
@@ -144,7 +148,7 @@ class POSCheckoutView extends HookConsumerWidget {
                         child: _MobileCartBar(
                           activeInvoice: sessionState.activeInvoice, 
                           manager: sessionManager,
-                          shiftId: shift.id,
+                          shiftId: shift?.id,
                         ),
                       ),
                   ],
@@ -168,7 +172,7 @@ class POSCheckoutView extends HookConsumerWidget {
                   const VerticalDivider(width: 1),
                   Expanded(
                     flex: 1,
-                    child: _POSCartPanel(activeInvoice: sessionState.activeInvoice, manager: sessionManager, isMobile: false, shiftId: shift.id),
+                    child: _POSCartPanel(activeInvoice: sessionState.activeInvoice, manager: sessionManager, isMobile: false, shiftId: shift?.id),
                   ),
                 ],
               ),

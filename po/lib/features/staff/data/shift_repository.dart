@@ -14,6 +14,8 @@ class ShiftRepository {
   ShiftRepository(this._restService, this._prefs);
 
   static const String _activeShiftKey = 'active_shift_session';
+  static String _localKey(String tenant, String staff) =>
+      '$_activeShiftKey/${Uri.encodeComponent(tenant)}/${Uri.encodeComponent(staff)}';
 
   Future<ShiftSessionModel?> getActiveShift(String tenantId, String staffId) async {
     try {
@@ -66,15 +68,19 @@ class ShiftRepository {
   }
 
   Future<void> _cacheShift(ShiftSessionModel shift) async {
-    await _prefs.setString(_activeShiftKey, jsonEncode(shift.toJson()..['id'] = shift.id));
+    await _prefs.setString(_localKey(shift.tenantId, shift.staffId), jsonEncode(shift.toJson()));
   }
 
   ShiftSessionModel? _getCachedShift(String tenantId, String staffId) {
-    final data = _prefs.getString(_activeShiftKey);
+    return cachedShift(_prefs, tenantId, staffId);
+  }
+
+  static ShiftSessionModel? cachedShift(SharedPreferences prefs, String tenantId, String staffId) {
+    final data = prefs.getString(_localKey(tenantId, staffId)) ?? prefs.getString(_activeShiftKey);
     if (data == null) return null;
     try {
       final shift = ShiftSessionModel.fromJson(jsonDecode(data));
-      if (shift.tenantId == tenantId && shift.staffId == staffId && shift.status == 'open') {
+      if (shift.id.isNotEmpty && shift.tenantId == tenantId && shift.staffId == staffId && shift.status == 'open') {
         return shift;
       }
     } catch (_) {}
@@ -124,7 +130,18 @@ class ShiftRepository {
         action: SyncAction.update,
       );
     }
-    await _prefs.remove(_activeShiftKey);
+    for (final key in _prefs.getKeys().where((k) => k == _activeShiftKey || k.startsWith('$_activeShiftKey/'))) {
+      final data = _prefs.getString(key);
+      if (data == null) continue;
+      try {
+        final row = jsonDecode(data);
+        if (row is Map && row['tenantId'] == tenantId && row['id'] == shiftId) {
+          await _prefs.remove(key);
+        }
+      } on FormatException {
+        // An unrelated legacy entry is not ours to remove.
+      }
+    }
   }
 
   Future<List<ShiftSessionModel>> getShiftHistory(String tenantId, {int limit = 50}) async {
@@ -156,7 +173,21 @@ final shiftHistoryFutureProvider = FutureProvider.family<List<ShiftSessionModel>
   return repo.getShiftHistory(tenantId);
 });
 
+String shiftRequirementKey(String tenant) => 'pos.requireShift/${Uri.encodeComponent(tenant)}';
+
+final shiftRequiredProvider = Provider<bool>((ref) {
+  final shop = ref.watch(tenantIdProvider);
+  return shop.isNotEmpty &&
+      (ref.watch(sharedPreferencesProvider).getBool(shiftRequirementKey(shop)) ?? false);
+});
+
+typedef ShiftOwner = ({String tenantId, String staffId});
+
+final localShiftProvider = Provider.autoDispose.family<ShiftSessionModel?, ShiftOwner>((ref, owner) =>
+    ShiftRepository.cachedShift(ref.watch(sharedPreferencesProvider), owner.tenantId, owner.staffId));
+
 final activeShiftFutureProvider = FutureProvider.autoDispose.family<ShiftSessionModel?, ({String tenantId, String staffId})>((ref, args) {
+  if (!ref.watch(shiftRequiredProvider)) return ref.watch(localShiftProvider(args));
   final repo = ref.watch(shiftRepositoryProvider);
   return repo.getActiveShift(args.tenantId, args.staffId);
 });

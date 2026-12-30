@@ -132,7 +132,7 @@ class LocalDbService {
     final box = getBox<SyncQueueItem>('sync_queue');
     final id = data['id'] ?? DateTime.now().millisecondsSinceEpoch.toString();
     
-    if(data['tenantId']==null){
+    if(data['tenantId']==null && data['_queueTenant']==null){
       final id=(await SharedPreferences.getInstance()).getString('tenant_id');
       if(id!=null && id.isNotEmpty)data={...data,'_queueTenant':id};
     }

@@ -1,3 +1,4 @@
+import '../../../core/services/ledger_refresh.dart';
 import '../../../core/services/previous_ledger.dart';
 import 'package:gd_lan/gd_lan.dart';
 import 'package:flutter/foundation.dart';
@@ -25,13 +26,15 @@ class CustomerRepository {
     if (LocalDbService.storesOnlyLocally(tenantId)) return cached;
 
     // Background fetch
-    _fetchCustomersRemote(tenantId);
+    refreshCustomers(tenantId);
     PreviousLedger().readMissing(tenantId,'customers').catchError((Object e){debugPrint('Legacy ledger: $e');});
     
     return cached;
   }
 
-  Future<void> _fetchCustomersRemote(String tenantId) async {
+  Future<void> refreshCustomers(String tenantId) async {
+    if (LocalDbService.storesOnlyLocally(tenantId)) return;
+    final guard=LedgerRefresh(tenantId,'customers',_customerBox);
     try {
       // Fetch from 'customers'
       final customerQuery = {
@@ -57,7 +60,7 @@ class CustomerRepository {
         }
       };
       final appResults = await _restService.runQuery('users', userQuery);
-      final appList = appResults.map((data) {
+      final appList = appResults.where((data)=>data['tenantId']==tenantId).map((data) {
         final user = UserModel.fromJson(data);
         return CustomerModel(
           id: 'user_${user.id}',
@@ -71,16 +74,29 @@ class CustomerRepository {
       }).toList();
 
       final combined = [...posList, ...appList];
-      for (var c in combined) {
-        await _customerBox.put(c.id, c);
-      }
+      if (LocalDbService.storesOnlyLocally(tenantId)) return;
+      guard.capturePending();
+      final incoming={
+        for (final c in combined)
+          if(guard.accepts(c.id,c.tenantId,_customerBox.get(c.id)?.tenantId)) c.id:c,
+      };
+      if(incoming.isNotEmpty) await _customerBox.putAll(incoming);
     } catch (e) {
       debugPrint('Error fetching customers: $e');
     }
   }
 
+  void _checkOwner(String tenant,String id,{String? incoming}) {
+    final cached=_customerBox.get(id);
+    if(tenant.trim().isEmpty || id.isEmpty || id.contains('/') ||
+        (incoming!=null && incoming!=tenant) || (cached!=null && cached.tenantId!=tenant)){
+      throw StateError('بيانات العميل لا تتطابق مع هذا المتجر');
+    }
+  }
+
   Future<void> addCustomer(String tenantId, CustomerModel customer) async {
     final id = customer.id.isEmpty ? DateTime.now().millisecondsSinceEpoch.toString() : customer.id;
+    _checkOwner(tenantId,id,incoming:customer.tenantId);
     final finalCustomer = customer.copyWith(id: id, tenantId: tenantId, createdAt: DateTime.now());
     
     if(_onLan(tenantId))await (await LanSession.open(tenantId,'pos')).setBody('customers',id,finalCustomer.toJson());
@@ -96,6 +112,7 @@ class CustomerRepository {
   }
 
   Future<void> updateCustomer(String tenantId, CustomerModel customer) async {
+    _checkOwner(tenantId,customer.id,incoming:customer.tenantId);
     if(_onLan(tenantId))await (await LanSession.open(tenantId,'pos')).setBody('customers',customer.id,customer.toJson());
     await _customerBox.put(customer.id, customer);
 
@@ -109,6 +126,7 @@ class CustomerRepository {
   }
 
   Future<void> updateCustomerPoints(String tenantId, String customerId, int newPoints) async {
+    _checkOwner(tenantId,customerId);
     final customer = _customerBox.get(customerId);
     if (customer == null) return;
 
@@ -126,13 +144,15 @@ class CustomerRepository {
     } catch (e) {
       await LocalDbService.addToSyncQueue(
         collectionPath: '$collection/$docId', 
-        data: {'loyaltyPoints': newPoints, 'id': docId}, 
+        data: {'loyaltyPoints': newPoints, 'id': docId, '_queueTenant':tenantId},
         action: SyncAction.update
       );
     }
   }
 
   Future<void> deleteCustomer(String tenantId, String customerId) async {
+    _checkOwner(tenantId,customerId);
+    if(!_customerBox.containsKey(customerId))return;
     if(_onLan(tenantId))await (await LanSession.open(tenantId,'pos')).setBody('customers',customerId,null);
     await _customerBox.delete(customerId);
 
@@ -140,7 +160,7 @@ class CustomerRepository {
 
     await LocalDbService.addToSyncQueue(
       collectionPath: 'customers/$customerId', 
-      data: {}, 
+      data: {'tenantId':tenantId},
       action: SyncAction.delete
     );
   }

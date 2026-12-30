@@ -1,3 +1,4 @@
+import '../../../core/services/ledger_refresh.dart';
 import 'package:uuid/uuid.dart';
 import '../../../core/services/previous_ledger.dart';
 import '../../../core/services/cashier_stock_service.dart';
@@ -63,6 +64,12 @@ class SalesRepository {
     if (cached != null) return cached.tenantId == tenantId ? cached : null;
 
     if (LocalDbService.storesOnlyLocally(tenantId)) return null;
+    final guard=LedgerRefresh(tenantId,'customers',_customerBox);
+    bool canCache(CustomerModel c) {
+      guard.capturePending();
+      return c.id==customerId && !LocalDbService.storesOnlyLocally(tenantId) &&
+          guard.accepts(c.id,c.tenantId,_customerBox.get(c.id)?.tenantId);
+    }
 
     try {
       if (customerId.startsWith('user_')) {
@@ -80,7 +87,7 @@ class SalesRepository {
           tenantId: tenantId,
           createdAt: user.createdAt,
         );
-        if (customer.id != customerId || !_sameShop(_customerBox.get(customerId)?.tenantId, tenantId)) return null;
+        if (!canCache(customer)) return null;
         await _customerBox.put(customer.id, customer);
         return customer;
       }
@@ -88,7 +95,7 @@ class SalesRepository {
       final data = await _restService.getDocument('customers/$customerId');
       if (data == null || data['tenantId'] != tenantId) return null;
       final customer = CustomerModel.fromJson(data);
-      if (customer.id != customerId || !_sameShop(_customerBox.get(customerId)?.tenantId, tenantId)) return null;
+      if (!canCache(customer)) return null;
       await _customerBox.put(customer.id, customer);
       return customer;
     } catch (e) {
@@ -115,6 +122,7 @@ class SalesRepository {
 
   Future<void> _fetchRecentSalesRemote(String tenantId, int limit) async {
     try {
+      final guard=LedgerRefresh(tenantId,'sales_invoices',_salesBox);
       final query = {
         'where': {
           'fieldFilter': {
@@ -130,11 +138,13 @@ class SalesRepository {
       };
       final results = await _restService.runQuery('sales_invoices', query);
       final remoteInvoices = results.map((data) => SalesInvoiceModel.fromJson(data)).toList();
-      for (var inv in remoteInvoices) {
-        if (inv.tenantId != tenantId || inv.id.isEmpty ||
-            !_sameShop(_salesBox.get(inv.id)?.tenantId, tenantId)) continue;
-        await _salesBox.put(inv.id, inv);
-      }
+      if (LocalDbService.storesOnlyLocally(tenantId)) return;
+      guard.capturePending();
+      final incoming={
+        for(final inv in remoteInvoices)
+          if(guard.accepts(inv.id,inv.tenantId,_salesBox.get(inv.id)?.tenantId)) inv.id:inv,
+      };
+      if(incoming.isNotEmpty) await _salesBox.putAll(incoming);
     } catch (e) {
       debugPrint('Error background fetching sales: $e');
     }

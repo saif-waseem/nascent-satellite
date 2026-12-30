@@ -99,6 +99,35 @@ void main() {
     await Hive.box<SyncQueueItem>('sync_queue').clear();
   });
 
+  test('matching local IDs never cross shops when reading, charging or refunding', () async {
+    final container = ProviderContainer(overrides: [
+      firestoreRestServiceProvider.overrideWithValue(MockFirestoreRestService()),
+      tenantIdProvider.overrideWith(() => MockTenantIdNotifier()),
+    ]);
+    addTearDown(container.dispose);
+    final repo = container.read(salesRepositoryProvider);
+    const shop='tenant_1';
+    final sales=Hive.box<SalesInvoiceModel>('sales');
+    final customers=Hive.box<CustomerModel>('customers');
+    const item=SalesItem(productId:'p',productName:'sample',quantity:1,unitPrice:100);
+    final sale=SalesInvoiceModel(id:'sale',tenantId:shop,customerId:'c',sessionName:'shift',receiptNumber:'R1',date:DateTime.now(),items:const [item],totalAmount:100,paidAmount:100,status:SalesInvoiceStatus.finalized);
+    await customers.put('c',CustomerModel(id:'c',tenantId:'other',name:'private',phoneNumber:'',createdAt:DateTime(2026),balance:10));
+    expect(await repo.getCustomerById(shop,'c'),isNull);
+    await expectLater(repo.saveInvoice(shop,sale),throwsStateError);
+    await expectLater(repo.processReturnAndExchange(tenantId:shop,originalInvoice:sale,
+      returnedItems:const [item], exchangeItems:const [],totalReturnAmount:100,totalExchangeAmount:0),throwsStateError);
+    expect(customers.get('c')!.balance,10);
+    await customers.clear();
+    await sales.put('sale',sale.copyWith(tenantId:'other'));
+    await expectLater(repo.saveInvoice(shop,sale),throwsStateError);
+    expect(sales.get('sale')!.tenantId,'other');
+    await sales.clear();
+    await Hive.box<ProductModel>('products').put('p',const ProductModel(id:'p',tenantId:'other',name:'private',description:'',category:'c',price:100,purchasePrice:40,stockQuantity:10));
+    await expectLater(repo.saveInvoice(shop,sale),throwsStateError);
+    expect(sales.isEmpty,isTrue);
+    expect(Hive.box<SyncQueueItem>('sync_queue').isEmpty,isTrue);
+  });
+
   testWidgets('staff and role survive a repeatable tier transfer', (tester) async {
     late WidgetRef scope;
     await tester.pumpWidget(ProviderScope(child: Consumer(builder: (_, ref, child) {

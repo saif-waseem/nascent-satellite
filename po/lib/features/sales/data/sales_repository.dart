@@ -46,7 +46,8 @@ class SalesRepository {
   Future<CustomerModel?> getCustomerById(String tenantId, String customerId) async {
     // Check local first
     final cached = _customerBox.get(customerId);
-    if (cached != null) return cached;
+    if (tenantId.trim().isEmpty || customerId.isEmpty) return null;
+    if (cached != null) return cached.tenantId == tenantId ? cached : null;
 
     if (LocalDbService.storesOnlyLocally(tenantId)) return null;
 
@@ -54,7 +55,7 @@ class SalesRepository {
       if (customerId.startsWith('user_')) {
         final userId = customerId.replaceFirst('user_', '');
         final data = await _restService.getDocument('users/$userId');
-        if (data == null) return null;
+        if (data == null || data['tenantId'] != tenantId) return null;
         
         final user = UserModel.fromJson(data);
         final customer = CustomerModel(
@@ -66,13 +67,15 @@ class SalesRepository {
           tenantId: tenantId,
           createdAt: user.createdAt,
         );
+        if (customer.id != customerId || !_sameShop(_customerBox.get(customerId)?.tenantId, tenantId)) return null;
         await _customerBox.put(customer.id, customer);
         return customer;
       }
       
       final data = await _restService.getDocument('customers/$customerId');
-      if (data == null) return null;
+      if (data == null || data['tenantId'] != tenantId) return null;
       final customer = CustomerModel.fromJson(data);
+      if (customer.id != customerId || !_sameShop(_customerBox.get(customerId)?.tenantId, tenantId)) return null;
       await _customerBox.put(customer.id, customer);
       return customer;
     } catch (e) {
@@ -115,6 +118,8 @@ class SalesRepository {
       final results = await _restService.runQuery('sales_invoices', query);
       final remoteInvoices = results.map((data) => SalesInvoiceModel.fromJson(data)).toList();
       for (var inv in remoteInvoices) {
+        if (inv.tenantId != tenantId || inv.id.isEmpty ||
+            !_sameShop(_salesBox.get(inv.id)?.tenantId, tenantId)) continue;
         await _salesBox.put(inv.id, inv);
       }
     } catch (e) {
@@ -131,6 +136,18 @@ class SalesRepository {
     return data;
   }
 
+  bool _sameShop(String? existing, String shop) => existing == null || existing == shop;
+
+  void _checkSaleScope(String shop, SalesInvoiceModel sale, Iterable<SalesItem> items) {
+    if (shop.trim().isEmpty || sale.tenantId != shop ||
+        !_sameShop(_salesBox.get(sale.id)?.tenantId, shop) ||
+        (sale.customerId != null && !_sameShop(_customerBox.get(sale.customerId)?.tenantId, shop)) ||
+        items.any((item) => item.productId.isNotEmpty &&
+            !_sameShop(_productBox.get(item.productId)?.tenantId, shop))) {
+      throw StateError('تعارض في بيانات المتجر. لم تُسجّل الحركة.');
+    }
+  }
+
   Future<String> saveInvoice(String tenantId, SalesInvoiceModel invoice) async {
     final invoiceId = invoice.id.isEmpty ? DateTime.now().millisecondsSinceEpoch.toString() : invoice.id;
     final receiptNumber = invoice.receiptNumber.isEmpty 
@@ -143,6 +160,7 @@ class SalesRepository {
       tenantId: tenantId,
     );
 
+    _checkSaleScope(tenantId, finalInvoice, finalInvoice.items);
     // 1. Save locally first
     await _salesBox.put(invoiceId, finalInvoice);
 
@@ -165,7 +183,7 @@ class SalesRepository {
     for (final item in finalInvoice.items) {
       if (item.productId.isEmpty) continue;
       final product = _productBox.get(item.productId);
-      if (product != null) {
+      if (product != null && product.tenantId == tenantId) {
         await LocalDbService.addToSyncQueue(
           collectionPath: 'products/${item.productId}', 
           data: product.toJson(), // We already updated product locally in step 2
@@ -176,7 +194,7 @@ class SalesRepository {
 
     if (finalInvoice.customerId != null) {
       final customer = _customerBox.get(finalInvoice.customerId);
-      if (customer != null) {
+      if (customer != null && customer.tenantId == tenantId) {
         await LocalDbService.addToSyncQueue(
           collectionPath: 'customers/${finalInvoice.customerId}', 
           data: customer.toJson(),
@@ -214,7 +232,7 @@ class SalesRepository {
     // 2. Update Customer Balance and Points
     if (invoice.customerId != null) {
       final customer = _customerBox.get(invoice.customerId);
-      if (customer != null) {
+      if (customer != null && customer.tenantId == tenantId) {
         final tenant = _tenantBox.get(tenantId) ?? TenantModel(id: '', name: 'Local', adminIds: const [], createdAt: DateTime.now());
         
         final pointsValue = invoice.pointsRedeemed * tenant.pointsToCurrencyRatio;
@@ -247,6 +265,7 @@ class SalesRepository {
     }
     final productRepo = _ref.read(productRepositoryProvider);
 
+    _checkSaleScope(tenantId, originalInvoice, [...returnedItems, ...exchangeItems]);
     // Validate the whole return before recording any local or cloud movement.
     final remaining = <(String, String?, String?), int>{};
     for (final item in originalInvoice.items) {
@@ -327,7 +346,7 @@ class SalesRepository {
     final netDiff = totalExchangeAmount - totalReturnAmount;
     if (originalInvoice.customerId != null && netDiff != 0) {
       final customer = _customerBox.get(originalInvoice.customerId);
-      if (customer != null) {
+      if (customer != null && customer.tenantId == tenantId) {
         final updatedCustomer = customer.copyWith(balance: customer.balance + netDiff);
         await _customerBox.put(originalInvoice.customerId!, updatedCustomer);
         

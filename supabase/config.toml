@@ -11,3 +11,7 @@ verify_jwt = false
 
 [functions.device-license]
 verify_jwt = false
+
+[functions.ledger-read]
+# Server verifies the licensed seat or matching activation proof.
+verify_jwt = false

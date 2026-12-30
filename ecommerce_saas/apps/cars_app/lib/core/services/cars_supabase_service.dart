@@ -1,3 +1,4 @@
+import 'package:gd_lan/device_seat.dart';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_models/shared_models.dart';
@@ -20,44 +21,18 @@ class CarsSupabaseService {
 
   // ==================== 1. Tenant Verification ====================
 
-  /// Fetch tenant from Supabase SQL database
-  Future<TenantModel?> getTenant(String tenantId) async {
-    final c = client;
-    if (c == null) return null;
+  Future<TenantModel?> getTenant(String tenantId)=>_profile(tenantId,null);
 
-    try {
-      final response = await c
-          .from('tenants')
-          .select()
-          .eq('id', tenantId)
-          .maybeSingle();
+  Future<TenantModel?> findTenantByActivationCode(String code)=>_profile('',code);
 
-      if (response == null) return null;
-      return TenantModel.fromJson(response);
-    } catch (e) {
-      debugPrint('CarsSupabaseService.getTenant error: $e');
-      return null;
-    }
-  }
-
-  /// Find tenant by car activation code in Supabase
-  Future<TenantModel?> findTenantByActivationCode(String code) async {
-    final c = client;
-    if (c == null) return null;
-
-    try {
-      // Check cars_activation_code first
-      final response = await c
-          .from('tenants')
-          .select()
-          .eq('cars_activation_code', code)
-          .limit(1)
-          .maybeSingle();
-
-      if (response == null) return null;
-      return TenantModel.fromJson(response);
-    } catch (e) {
-      debugPrint('CarsSupabaseService.findTenantByActivationCode error: $e');
+  Future<TenantModel?> _profile(String tenant,String? code) async {
+    try{
+      final response=await DeviceSeat.archive(tenant,'car_profile',code:code);
+      final profile=response['profile'] as Map<String,dynamic>;
+      if(tenant.isNotEmpty && profile['id']!=tenant)return null;
+      return TenantModel.fromJson({...profile,if(code!=null)'carsActivationCode':code});
+    }catch(_){
+      // The activation screen can still consult the existing Firebase path.
       return null;
     }
   }

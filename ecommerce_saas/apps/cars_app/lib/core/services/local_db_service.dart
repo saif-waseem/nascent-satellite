@@ -16,6 +16,7 @@ class LocalDbService {
     Hive.registerAdapter(SyncQueueItemAdapter());
     
     // Open Boxes
+    await Hive.openBox<int>('cars_revisions');
     await Hive.openBox<TenantModel>('tenants');
     await Hive.openBox<CarContractModel>('car_contracts');
     await Hive.openBox<SyncQueueItem>('sync_queue');

@@ -46,12 +46,19 @@ final tenantProvider = StreamProvider<TenantModel?>((ref) async* {
   if(current!=null) yield current;
   while(ref.mounted) {
     try {
-      current=await readCarsLicense(id:id) ?? await CarsSupabaseService().getTenant(id);
+      final fresh=await readCarsLicense(id:id) ?? await CarsSupabaseService().getTenant(id);
       if(!ref.mounted) return;
-      current=current?.withDevicePlan('cars',await DeviceSeat.cached(id,'cars'));
-      if(current==null) {await box.delete(id);} else {await box.put(id,current);}
+      if(fresh!=null && fresh.id==id) {
+        current=fresh.withDevicePlan('cars',await DeviceSeat.cached(id,'cars'));
+        if(!ref.mounted)return;
+        await box.put(id,current);
+      }
     } catch(_) {
-      current ??= await CarsSupabaseService().getTenant(id);
+      // License refresh failures must not discard a valid offline activation.
+      if(current==null){
+        final fallback=await CarsSupabaseService().getTenant(id);
+        if(fallback?.id==id) current=fallback?.withDevicePlan('cars',await DeviceSeat.cached(id,'cars'));
+      }
     }
     if(!ref.mounted) return;
     yield current;

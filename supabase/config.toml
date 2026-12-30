@@ -11,3 +11,7 @@ verify_jwt = false
 
 [functions.device-license]
 verify_jwt = false
+
+[functions.cars-sync]
+# Device secret checked against a registered cars seat in the private RPC.
+verify_jwt = false

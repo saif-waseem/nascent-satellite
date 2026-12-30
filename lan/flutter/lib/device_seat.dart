@@ -106,7 +106,7 @@ class DeviceSeat {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
       final request = await client.postUrl(
-        Uri.parse(data['action']=='staff'?'$_service/functions/v1/pos-staff':'$_service/functions/v1/device-license'),
+        Uri.parse(data['action']=='cars-sync'?'$_service/functions/v1/cars-sync':data['action']=='staff'?'$_service/functions/v1/pos-staff':'$_service/functions/v1/device-license'),
       );
       request.followRedirects = false;
       request.headers.contentType = ContentType.json;
@@ -168,6 +168,12 @@ class DeviceSeat {
       ...payload, 'tenant':tenant,'module':'pos','action':'staff',
       if(ownerToken==null)'device':await _deviceKey('pos'),
     }, ownerToken);
+  }
+
+  static Future<Map<String,dynamic>> carsSync(String tenant, Map<String,dynamic> payload) async {
+    final key=await _vault.read(key:'seat_key_cars');
+    if(tenant.trim().isEmpty || key==null || key.isEmpty) throw StateError('فعّل هذا الجهاز أولاً');
+    return _send({...payload,'action':'cars-sync','tenant':tenant,'device':key},null);
   }
 
   static Future<List<Map<String,dynamic>>> staffRows(String tenant,String table) async {

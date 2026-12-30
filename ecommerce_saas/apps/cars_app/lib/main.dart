@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:gd_health/gd_health.dart';
 import 'features/cars/data/car_contracts_repository.dart';
 import 'package:gd_lan/seat_guard.dart';
@@ -17,7 +18,7 @@ import 'firebase_options.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-    Health.install('cars',11,online:false);
+    Health.install('cars',12,online:false);
   await LocalDbService.init();
 
   // Initialize Supabase SQL Database (New Architecture)
@@ -30,7 +31,8 @@ void main() async {
     );
     // Anonymous sign-in for Firestore security rules
     if (FirebaseAuth.instance.currentUser == null) {
-      await FirebaseAuth.instance.signInAnonymously().timeout(const Duration(seconds: 5));
+      unawaited(FirebaseAuth.instance.signInAnonymously().timeout(const Duration(seconds: 5))
+        .then<void>((_) {}, onError:(Object _) {}));
     }
   } catch (e) {
     debugPrint('Firebase init warning: $e');

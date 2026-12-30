@@ -1,3 +1,4 @@
+import 'package:gd_lan/upload_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -30,6 +31,16 @@ class CarsDashboardScreen extends HookConsumerWidget {
     final currentPage = ref.watch(currentPageProvider);
     final settings = ref.watch(settingsProvider);
     final tenantId = ref.watch(tenantIdProvider);
+    final session=ref.watch(contractUploadProvider(tenantId));
+    final startup=ref.watch(contractStartupProvider(tenantId));
+    if (session!=null && startup.hasError) {
+      return Scaffold(body:Center(child:TextButton(
+        onPressed:()=>ref.invalidate(contractStartupProvider(tenantId)),
+        child:const Text('تعذّر استعادة العمليات المحلية. أعد المحاولة'))));
+    }
+    if(session!=null && startup.isLoading) {
+      return const Scaffold(body:Center(child:CircularProgressIndicator()));
+    }
     final isDesktop = MediaQuery.of(context).size.width >= 800;
 
     final pageLabels = {
@@ -82,6 +93,9 @@ class CarsDashboardScreen extends HookConsumerWidget {
             Expanded(
               child: Column(
                 children: [
+                  if(session!=null)
+                    ValueListenableBuilder(valueListenable:session.progress,
+                      builder:(_,p,child)=>UploadBar(pending:p.pending,completed:p.completed,waiting:p.waiting)),
                   if (isDesktop)
                     Container(
                       height: 60,
@@ -185,7 +199,7 @@ class _Sidebar extends StatelessWidget {
                   const SizedBox(height: 10),
                   settings.logoImagePath != null
                       ? ClipOval(
-                          child: Image.asset(settings.logoImagePath!, width: 64, height: 64, fit: BoxFit.cover, errorBuilder: (_,__,___) => const Text('🚗', style: TextStyle(fontSize: 48))),
+                          child: Image.asset(settings.logoImagePath!, width: 64, height: 64, fit: BoxFit.cover, errorBuilder: (_,_,_) => const Text('🚗', style: TextStyle(fontSize: 48))),
                         )
                       : const Text('🚗', style: TextStyle(fontSize: 48)),
                   const SizedBox(height: 10),
@@ -231,7 +245,7 @@ class _Sidebar extends StatelessWidget {
             top: false,
             child: Padding(
               padding: const EdgeInsets.all(16),
-              child: Text('Car Sales v1.3.0', style: TextStyle(color: Colors.white.withOpacity(0.4), fontSize: 11)),
+              child: Text('Car Sales v1.1.10', style: TextStyle(color: Colors.white.withValues(alpha: 0.4), fontSize: 11)),
             ),
           ),
         ],
@@ -323,7 +337,7 @@ class _HomeView extends ConsumerWidget {
                 child: Column(
                   children: [
                     if (settings.logoImagePath != null) ...[
-                      Image.asset(settings.logoImagePath!, height: 90, errorBuilder: (_,__,___) => const SizedBox()),
+                      Image.asset(settings.logoImagePath!, height: 90, errorBuilder: (_,_,_) => const SizedBox()),
                       const SizedBox(height: 16),
                     ],
                     Text(
@@ -387,7 +401,7 @@ class _StatBox extends StatelessWidget {
         children: [
           Text('$count', style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: color)),
           const SizedBox(height: 4),
-          Text(label, style: TextStyle(fontSize: 12, color: color.withOpacity(0.8))),
+          Text(label, style: TextStyle(fontSize: 12, color: color.withValues(alpha: 0.8))),
         ],
       ),
     );

@@ -1,3 +1,7 @@
+import 'contract_mirror.dart';
+import 'package:gd_lan/device_seat.dart';
+import 'contract_upload.dart';
+import 'package:uuid/uuid.dart';
 import 'package:gd_lan/transfer.dart';
 import '../../../../core/models/sync_queue_item.dart';
 import 'dart:convert';
@@ -23,11 +27,38 @@ final carContractsStreamProvider = StreamProvider.autoDispose.family<List<CarCon
   final tenant=ref.watch(tenantProvider).value;
   if(tenant==null || tenant.id!=tenantId || !tenant.hasActiveCarsSubscription) return Stream.value([]);
   if (tenant.effectiveCarsTier == 'D') {
-    repo._syncFromSupabase(tenantId);
-    final subscription=repo._syncFromFirestore(tenantId);
+    final session = ref.watch(contractUploadProvider(tenantId));
+    if (session == null) return const Stream.empty();
+    final subscription=repo._syncFromFirestore(tenantId,session);
     ref.onDispose(()=>subscription?.cancel());
   }
   return repo.watchContracts(tenantId);
+});
+
+final contractUploadProvider = Provider.autoDispose.family<ContractUpload?,String>((ref,shop){
+  final tier=ref.watch(tenantProvider.select((v)=>v.value?.effectiveCarsTier));
+  final current=ref.watch(tenantIdProvider);
+  if (tier != 'D' || current != shop) return null;
+  final repo=ref.watch(carContractsRepositoryProvider);
+  final queue=ContractUpload(shop,repo.push,( ){
+    final tenant=LocalDbService.getBox<TenantModel>('tenants').get(shop);
+    return ref.mounted && ref.read(tenantIdProvider)==shop &&
+      tenant?.effectiveCarsTier=='D' && tenant?.hasActiveCarsSubscription==true;
+  });
+  ref.onDispose(queue.dispose);
+  return queue;
+});
+
+final contractStartupProvider = FutureProvider.autoDispose.family<void,String>((ref,shop) async {
+  final session = ref.watch(contractUploadProvider(shop));
+  if(session == null) return;
+  await session.recover();
+  if(ref.mounted){
+    final mirror=ContractMirror(session,ref.read(carContractsRepositoryProvider)._fromRemote);
+    ref.onDispose(mirror.dispose);
+    mirror.start();
+    unawaited(session.drain());
+  }
 });
 
 class CarTransfer extends TransferData{
@@ -36,7 +67,7 @@ class CarTransfer extends TransferData{
   CarTransfer(this.repo,this.tenant,this.tier);
   CollectionReference<Map<String,dynamic>> get remote=>FirebaseFirestore.instance.collection('tenants').doc(tenant).collection('car_contracts');
   @override Future<void> checkPending()async{
-    if(LocalDbService.getBox<SyncQueueItem>('sync_queue').isNotEmpty)throw StateError('توجد عمليات معلّقة');
+    if(LocalDbService.getBox<SyncQueueItem>('sync_queue').values.any((job)=>job.data['tenantId']==tenant))throw StateError('توجد عمليات معلّقة');
     if(tier=='D')await FirebaseFirestore.instance.waitForPendingWrites().timeout(const Duration(seconds:20));
   }
   @override Future<Rows> read(bool cloud)async{
@@ -86,7 +117,46 @@ class CarContractsRepository {
   CarContractsRepository(this._ref);
 
   Box<CarContractModel> get _box => LocalDbService.getBox<CarContractModel>('car_contracts');
-  CarsSupabaseService get _supabase => _ref.read(carsSupabaseServiceProvider);
+  ContractUpload queue(String shop) => _ref.read(contractUploadProvider(shop)) ??
+      (throw StateError('المتجر غير نشط'));
+  SyncQueueItem _job(String shop,String id,CarContractModel? contract) => SyncQueueItem(
+    id:id,collectionPath:'car_contracts/$id',createdAt:DateTime.now(),
+    action:contract==null?SyncAction.delete:SyncAction.update,
+    data:{...?contract?.toJson(),'id':id,'tenantId':shop,'_operation':const Uuid().v4()},
+  );
+
+  // Persist selected images outside the picker cache before committing the row.
+  Future<CarContractModel> _local(CarContractModel contract) async {
+    if(contract.sellerPhotoUrl==null && contract.buyerPhotoUrl==null)return contract;
+    return _decodeContract(await _encodeContract(contract));
+  }
+
+  Future<void> push(String shop,String id,CarContractModel? contract,String operation) async {
+    _guard(shop,id,contract?.tenantId??shop);
+    if (_licensed(shop).effectiveCarsTier!='D') throw StateError('توقفت المزامنة');
+    final body=contract==null?null:await _encodeContract(contract);
+    final result=await DeviceSeat.carsSync(shop,{
+      'op':contract==null?'delete':'put','id':id,'operation':operation,
+      'body':?body,
+    });
+    if(result['ack']!=operation) throw StateError('تعذّر تأكيد رفع العقد');
+    await LocalDbService.getBox<int>('cars_revisions').put(revisionKey(shop,id),0);
+    unawaited(_backup(shop,id,body));
+  }
+
+  // Firestore is only a compatibility copy. Never let a stale snapshot
+  // replace a local edit, a Supabase record or a confirmed deletion.
+  Future<void> _backup(String shop,String id,Map<String,dynamic>? body) async {
+    try{
+      if(_licensed(shop).effectiveCarsTier!='D')return;
+      final doc=FirebaseFirestore.instance.collection('tenants').doc(shop).collection('car_contracts').doc(id);
+      if(body==null){
+        await doc.delete();
+      }else if(utf8.encode(jsonEncode(body)).length<=950000){
+        await doc.set(body);
+      }
+    }catch(_){debugPrint('Secondary contract backup unavailable');}
+  }
 
   Future<Map<String,dynamic>> _encodeContract(CarContractModel contract) async {
     final data=contract.toJson();
@@ -103,8 +173,7 @@ class CarContractsRepository {
   }
 
   Future<CarContractModel> _fromRemote(Map<String,dynamic> body)async{
-    if(body.containsKey('sellerPhotoUrlData')||body.containsKey('buyerPhotoUrlData'))return _decodeContract(body);
-    return CarContractModel.fromJson(body);
+    return _decodeContract(body);
   }
 
   Future<CarContractModel> _decodeContract(dynamic body) async {
@@ -155,21 +224,7 @@ class CarContractsRepository {
     }
   }
 
-  Future<void> _syncFromSupabase(String tenantId) async {
-    try {
-      final contracts = await _supabase.getContracts(tenantId);
-      if (contracts.isNotEmpty) {
-        for (final contract in contracts) {
-          _guard(tenantId, contract.id, contract.tenantId);
-          await _box.put(contract.id, contract);
-        }
-      }
-    } catch (e) {
-      debugPrint('Supabase background sync note: $e');
-    }
-  }
-
-  StreamSubscription<QuerySnapshot<Map<String,dynamic>>>? _syncFromFirestore(String tenantId) {
+  StreamSubscription<QuerySnapshot<Map<String,dynamic>>>? _syncFromFirestore(String tenantId,ContractUpload session) {
     try {
       return FirebaseFirestore.instance
           .collection('tenants')
@@ -178,14 +233,24 @@ class CarContractsRepository {
           .where('tenantId', isEqualTo: tenantId)
           .snapshots()
           .listen((snapshot) async {
+        if(snapshot.metadata.isFromCache || snapshot.metadata.hasPendingWrites) return;
         for (final doc in snapshot.docs) {
+          if (!session.active || session.pending(doc.id)) continue;
           try {
             final data = {...doc.data(), 'id': doc.id};
             if (data['tenantId'] != tenantId) continue;
             _guard(tenantId, doc.id, tenantId);
-            final contract = await _fromRemote(data);
-            _guard(tenantId, contract.id, contract.tenantId);
-            await _box.put(contract.id, contract);
+            final revisions=LocalDbService.getBox<int>('cars_revisions');
+            final key=revisionKey(tenantId,doc.id);
+            if(revisions.containsKey(key) || _box.containsKey(doc.id))continue;
+            final generation=session.generation;
+            final contract=await _fromRemote(data);
+            await session.whileIdle(generation,()async{
+              _guard(tenantId,contract.id,contract.tenantId);
+              if(!revisions.containsKey(key) && !_box.containsKey(doc.id)){
+                await _box.put(doc.id,contract);
+              }
+            });
           } catch (_) {
             debugPrint('Skipped invalid contract during Firestore sync');
           }
@@ -205,30 +270,14 @@ class CarContractsRepository {
       final result = await lan.submit(id: lan.newId(), writes: [lan.write('contracts',contract.id,await _encodeContract(contract))]);
       return result == null ? null : await _decodeContract(result.single['body']);
     }
-    // 1. Local first
-    await _box.put(contract.id, contract);
-
-    if (shop.effectiveCarsTier != 'D') return contract;
-
-    // 2. Sync to Supabase SQL Database (New Architecture)
-    try {
-      await _supabase.upsertContract(contract);
-    } catch (e) {
-      debugPrint('Supabase save contract error: $e');
+    final saved=await _local(contract);
+    if(shop.effectiveCarsTier=='D'){
+      await queue(tenantId).save([_job(tenantId,saved.id,saved)]);
+    } else {
+      await _box.put(saved.id,saved);
+      await _box.flush();
     }
-
-    // 3. Sync to Firestore (Fallback)
-    try {
-      await FirebaseFirestore.instance
-          .collection('tenants')
-          .doc(tenantId)
-          .collection('car_contracts')
-          .doc(contract.id)
-          .set(contract.toJson());
-    } catch (e) {
-      debugPrint('Firestore save contract error: $e');
-    }
-    return contract;
+    return saved;
   }
 
   /// Bulk save contracts (used in Excel import)
@@ -248,36 +297,16 @@ class CarContractsRepository {
       if(result==null) throw StateError('حُفظ الاستيراد كمسودة بانتظار الرئيسي');
       return result.length;
     }
-    // Save locally
-    for (final c in contracts) {
-      await _box.put(c.id, c);
+    final local = <CarContractModel>[];
+    for (final contract in contracts) {
+      local.add(await _local(contract));
     }
-
     if (shop.effectiveCarsTier == 'D') {
-      // Sync to Supabase
-      try {
-        await _supabase.batchUpsertContracts(contracts);
-      } catch (e) {
-        debugPrint('Supabase batch save error: $e');
-      }
-
-      // Sync to Firestore fallback
-      try {
-        final batch = FirebaseFirestore.instance.batch();
-        for (final c in contracts) {
-          final docRef = FirebaseFirestore.instance
-              .collection('tenants')
-              .doc(tenantId)
-              .collection('car_contracts')
-              .doc(c.id);
-          batch.set(docRef, c.toJson());
-        }
-        await batch.commit();
-      } catch (e) {
-        debugPrint('Firestore batch save error: $e');
-      }
+      await queue(tenantId).save([for(final c in local) _job(tenantId,c.id,c)]);
+    } else {
+      await _box.putAll({for (final c in local) c.id:c});
+      await _box.flush();
     }
-
     return contracts.length;
   }
 
@@ -291,27 +320,11 @@ class CarContractsRepository {
       if(result==null) throw StateError('حُفظ طلب الحذف كمسودة بانتظار الرئيسي');
       return;
     }
-    await _box.delete(contractId);
-
-    if (shop.effectiveCarsTier != 'D') return;
-
-    // Supabase
-    try {
-      await _supabase.deleteContract(tenantId, contractId);
-    } catch (e) {
-      debugPrint('Supabase delete contract error: $e');
-    }
-
-    // Firestore
-    try {
-      await FirebaseFirestore.instance
-          .collection('tenants')
-          .doc(tenantId)
-          .collection('car_contracts')
-          .doc(contractId)
-          .delete();
-    } catch (e) {
-      debugPrint('Firestore delete contract error: $e');
+    if (shop.effectiveCarsTier == 'D') {
+      await queue(tenantId).save([_job(tenantId,contractId,null)]);
+    } else {
+      await _box.delete(contractId);
+      await _box.flush();
     }
   }
 

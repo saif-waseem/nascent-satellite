@@ -1,3 +1,4 @@
+import '../providers/network_provider.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart';
@@ -9,24 +10,36 @@ import 'firebase_rest_auth_service.dart';
 
 final firestoreRestServiceProvider = Provider((ref) {
   ref.watch(tenantIdProvider); // Replace the session cache even if Firebase UID is unchanged.
-  final authState = ref.watch(authRestServiceProvider);
+  final token = ref.watch(authRestServiceProvider.select((auth) => auth.idToken));
   return FirestoreRestService(
     projectId: 'my-store-b0723',
     apiKey: 'AIzaSyCjmGWBANCyPt3sFF6L7Cxp1N1I_w_E5Ws',
-    authToken: authState.idToken,
+    authToken: token,
+    online: () => ref.mounted && ref.read(networkAvailableProvider),
   );
 });
+
+class OfflineRead implements Exception { const OfflineRead(); }
 
 class FirestoreRestService {
   final String projectId;
   final String apiKey;
   final String? authToken;
   final String baseUrl;
+  final bool Function()? online;
+  final Duration readTimeout;
+
+  Future<http.Response> _read(Future<http.Response> Function() request) {
+    if (online?.call() == false) throw const OfflineRead();
+    return request().timeout(readTimeout);
+  }
 
   FirestoreRestService({
     required this.projectId,
     required this.apiKey,
     this.authToken,
+    this.online,
+    this.readTimeout = const Duration(seconds: 4),
   }) : baseUrl = 'https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents';
 
   Map<String, String> get _headers => {
@@ -52,7 +65,7 @@ class FirestoreRestService {
     try {
       if (authToken == null) return null;
       
-      final response = await http.get(Uri.parse(url), headers: _headers);
+      final response = await _read(() => http.get(Uri.parse(url), headers: _headers));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         final result = _fromFirestore(data);
@@ -83,7 +96,7 @@ class FirestoreRestService {
     try {
       if (authToken == null) return [];
 
-      final response = await http.get(Uri.parse(url), headers: _headers);
+      final response = await _read(() => http.get(Uri.parse(url), headers: _headers));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         final List documents = data['documents'] ?? [];
@@ -185,7 +198,7 @@ class FirestoreRestService {
     try {
       if (authToken == null) return [];
       
-      final response = await http.post(Uri.parse(url), body: json.encode(body), headers: _headers);
+      final response = await _read(() => http.post(Uri.parse(url), body: json.encode(body), headers: _headers));
       if (response.statusCode == 200) {
         final List data = json.decode(response.body);
         final results = data

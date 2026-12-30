@@ -1,3 +1,8 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../../../core/providers/network_provider.dart';
 import 'package:gd_lan/local_books.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_models/shared_models.dart';
@@ -26,9 +31,12 @@ bool canManageStaff(StaffMemberModel s, List<PosRoleModel> roles) {
 }
 
 // Stream reads must not depend on the write guard that checks those same streams.
-final staffReaderProvider = Provider<StaffRepository>(
-  (ref) => StaffRepository(ref.watch(tenantProvider).asData?.value),
-);
+final staffReaderProvider = Provider<StaffRepository>((ref) {
+  final tenant = ref.watch(tenantProvider).asData?.value;
+  final online =
+      tenant?.isPosCloudAllowed != true || ref.watch(networkAvailableProvider);
+  return StaffRepository(tenant, online: online);
+});
 
 final Provider<StaffRepository> staffRepositoryProvider =
     Provider<StaffRepository>((ref) {
@@ -55,12 +63,77 @@ final Provider<StaffRepository> staffRepositoryProvider =
 class StaffRepository {
   final TenantModel? tenant;
   final StaffCall call;
+  final bool online;
+  static const _vault = FlutterSecureStorage();
+  static final _versions = <String, int>{};
+
+  Future<String?> _snapshotKey(String shop, String table) async {
+    try {
+      final label = await DeviceSeat.transferLabel(shop, 'pos');
+      if (label != null) {
+        return 'pos_d_${base64Url.encode(utf8.encode(shop))}_${label}_$table';
+      }
+    } catch (_) {
+      // An unavailable secure store must not prevent an authorized online read.
+    }
+    return null;
+  }
+
+  Future<void> _forget(String shop, String table) async {
+    final key = await _snapshotKey(shop, table);
+    if (key == null) return;
+    _versions[key] = (_versions[key] ?? 0) + 1;
+    await _vault.delete(key: key);
+  }
+
+  Future<List<T>> _cloudRows<T>(
+    String shop,
+    String table,
+    T Function(Map<String, dynamic>) decode,
+  ) async {
+    final key = await _snapshotKey(shop, table);
+    final version = _versions[key] ?? 0;
+    List<Map<String, dynamic>> scoped(Object? rows) => (rows as List)
+        .cast<Map<String, dynamic>>()
+        .where((row) => row['tenantId'] == shop)
+        .toList();
+    Map<String, dynamic> result;
+    try {
+      if (!online) throw const SocketException('offline');
+      result = await call(shop, {
+        'op': 'list',
+        'table': table,
+      }).timeout(const Duration(seconds: 4));
+    } catch (error) {
+      if (error is! SocketException &&
+          error is! TimeoutException &&
+          error is! TemporaryLicenseFailure) {
+        await _forget(shop, table);
+        rethrow;
+      }
+      final saved = key == null ? null : await _vault.read(key: key);
+      if (saved == null) rethrow;
+      return scoped(jsonDecode(saved)).map(decode).toList();
+    }
+    final docs = scoped(result['rows']);
+    final rows = docs.map(decode).toList();
+    if (key != null && version == (_versions[key] ?? 0)) {
+      try {
+        await _vault.write(key: key, value: jsonEncode(docs));
+      } catch (_) {
+        await _forget(shop, table);
+      }
+    }
+    return rows;
+  }
+
   final StaffMemberModel? Function()? authorizedActor;
   final LocalBooks Function(String) books;
 
   StaffRepository(
     this.tenant, {
     this.call = DeviceSeat.staff,
+    this.online = true,
     this.authorizedActor,
     this.books = LocalBooks.new,
   });
@@ -141,9 +214,7 @@ class StaffRepository {
           .watch(table, decode)
           .map((rows) => rows.where((r) => owner(r) == id).toList());
     } else if (plan.isPosCloudAllowed) {
-      final result = await call(id, {'op': 'list', 'table': table});
-      final docs = (result['rows'] as List).cast<Map<String, dynamic>>();
-      yield docs.where((d) => d['tenantId'] == id).map(decode).toList();
+      yield await _cloudRows(id, table, decode);
     } else {
       final box = LocalDbService.getBox<T>(table);
       List<T> rows() => box.values.where((r) => owner(r) == id).toList();
@@ -210,6 +281,7 @@ class StaffRepository {
         shop,
       ).writePersonnel(table, id, body, actor.id, actor.pinCode!);
     } else if (plan.isPosCloudAllowed) {
+      await _forget(shop, table);
       final confirmation = await call(shop, {
         'op': body == null ? 'delete' : 'save',
         'table': table,
@@ -267,8 +339,10 @@ class StaffRepository {
 final roleListProvider = StreamProvider.autoDispose
     .family<List<PosRoleModel>, String>(
       (ref, id) => ref.watch(staffReaderProvider).watchRoles(id),
+      retry: (_, __) => null,
     );
 final staffListProvider = StreamProvider.autoDispose
     .family<List<StaffMemberModel>, String>(
       (ref, id) => ref.watch(staffReaderProvider).watchStaff(id),
+      retry: (_, __) => null,
     );

@@ -2,7 +2,7 @@ import '../services/media_service.dart';
 import '../services/media_sync_service.dart';
 import '../services/cashier_stock_service.dart';
 import 'dart:async';
-import 'package:connectivity_plus/connectivity_plus.dart';
+import 'network_provider.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../services/local_db_service.dart';
@@ -59,7 +59,6 @@ bool belongsToShop(SyncQueueItem item, String? tenant) {
 }
 
 class SyncStatusNotifier extends Notifier<SyncStatus> {
-  StreamSubscription? _connectivitySub;
   StreamSubscription? _queueSub;
   bool _running = false;
   bool _needsAnotherPass = false;
@@ -70,7 +69,6 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
   @override
   SyncStatus build() {
     ref.onDispose(() {
-      _connectivitySub?.cancel();
       _queueSub?.cancel();
       _retry?.cancel();
     });
@@ -89,7 +87,7 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
 
     return SyncStatus(
       syncState: !canSync ? SyncState.localOnly : pending == 0 ? SyncState.synced : SyncState.syncing,
-      isOnline: true,
+      isOnline: ref.read(networkAvailableProvider),
       isCloudAllowed: cloudAllowed,
       pendingWritesCount: pending,
     );
@@ -117,17 +115,10 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
     });
 
     // Connectivity
-    _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
-      if (!ref.mounted) return;
-      final isOnline = results.any((r) => r != ConnectivityResult.none);
+    ref.listen(networkAvailableProvider, (_, isOnline) {
       state = state.copyWith(isOnline: isOnline);
-      if (isOnline && _canCloudSync) {
-        syncPending();
-      }
       _updateSyncState();
-    }, onError: (_) {
-      // A missing connectivity signal must not disable scheduled retries.
-      if (ref.mounted) state = state.copyWith(isOnline: true);
+      if (isOnline && _canCloudSync) unawaited(syncPending());
     });
     return owned.length;
   }

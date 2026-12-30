@@ -12,7 +12,7 @@ final productsFutureProvider = FutureProvider.autoDispose((ref) async {
   ref.watch(productStockVersionProvider);
   if (tenantId.isEmpty) return <ProductModel>[];
   final cloud = ref.watch(tenantProvider).value?.isPosCloudAllowed ?? false;
-  final products = await repo.getProducts(tenantId, limit:100);
+  final products = await repo.displayProducts(tenantId);
   if (ref.mounted && cloud) {
     final timer=Timer(const Duration(seconds:15),ref.invalidateSelf);
     ref.onDispose(timer.cancel);

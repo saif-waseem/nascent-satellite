@@ -1,3 +1,5 @@
+import 'package:pos_app/features/products/data/category_repository.dart';
+import 'package:pos_app/core/providers/network_provider.dart';
 import 'package:pos_app/core/services/media_service.dart';
 import 'package:pos_app/core/services/media_sync_service.dart';
 import 'dart:async';
@@ -73,6 +75,13 @@ class OfflineQueue extends SyncStatusNotifier {
   );
   @override
   Future<void> syncPending() async {}
+}
+
+class _Interface extends NetworkAvailable {
+  _Interface(this.up);
+  final bool up;
+  @override
+  bool build() => up;
 }
 
 void main() {
@@ -278,6 +287,37 @@ void main() {
     expect(jobs.isEmpty,isTrue);
     expect(products.get('photo')!.images,['https://example.test/sample/products/x.jpeg']);
   });
+  test('D uses the last loaded categories for this shop only, even after restart', () async {
+    final prefs = await SharedPreferences.getInstance();
+    Future<List<CategoryModel>> categories(String tenant, bool online) async {
+      final scope = ProviderContainer(overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        tenantProvider.overrideWith((_) async => shop.copyWith(id:tenant)),
+        networkAvailableProvider.overrideWith(() => _Interface(online)),
+      ]);
+      addTearDown(scope.dispose);
+      return scope.read(categoryRepositoryProvider).getCategories(tenant);
+    }
+    await http.runWithClient(() async {
+      expect((await categories(shop.id,true)).single.name,'books');
+    }, () => MockClient((req) async => http.Response('[{"id":"b","name":"books","icon":""}]',200)));
+    expect((await categories(shop.id,false)).single.name,'books');
+    expect(await categories('other',false),isEmpty);
+  });
+
+  test('D opens local catalog during a stalled read and receives late changes', () async {
+    final reply = Completer<http.Response>();
+    await http.runWithClient(() async {
+      final page = await repo.getProductsPaginated(shop.id).timeout(const Duration(seconds: 1));
+      expect(page.products.single, original);
+      expect(reply.isCompleted, isFalse);
+      final updated = original.copyWith(name: 'from-server');
+      reply.complete(http.Response(jsonEncode([ProductCatalog.encode(updated)]), 200));
+      await repo.getProducts(shop.id);
+      expect(products.get(original.id)?.name, updated.name);
+    }, () => MockClient((_) => reply.future));
+  });
+
   Future<List<ProductModel>> refresh(
     List<ProductModel> items, {
     Future<void> Function()? during,

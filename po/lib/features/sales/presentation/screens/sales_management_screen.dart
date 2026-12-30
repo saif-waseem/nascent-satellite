@@ -1320,6 +1320,7 @@ class _CartFooter extends HookConsumerWidget {
           debugPrint('Silent error updating loyalty: $e');
         }
       }
+      var printWarning = '';
       try {
         final appSettings = await ref.read(appSettingsRepositoryProvider).getSettings();
         
@@ -1337,16 +1338,15 @@ class _CartFooter extends HookConsumerWidget {
            final printer = ref.read(printingServiceProvider);
            final shopInfo = ref.read(tenantProvider).asData?.value;
            final pSettings = await ref.read(printerSettingsRepositoryProvider).getSettings();
-           if (shopInfo != null) {
-              await printer.printSalesInvoice(
+           if (shopInfo == null) throw StateError('بيانات المتجر غير متوفرة');
+           await printer.printSalesInvoice(
                 invoice: invoiceToSave, 
                 shopInfo: shopInfo, 
                 useDirectPrint: pSettings.receiptPrinterId != null && pSettings.receiptPrinterId!.isNotEmpty
-              );
-           }
+           );
         }
       } catch (e) {
-        debugPrint('Print Error: $e');
+        printWarning = '\nتعذّرت الطباعة. افحص الطابعة ثم أعد الطباعة من سجل المبيعات دون تكرار البيع.';
       }
 
       if (context.mounted) {
@@ -1359,7 +1359,7 @@ class _CartFooter extends HookConsumerWidget {
         ref.invalidate(pagedGeneralProductsProvider);
         ref.invalidate(productsFutureProvider);
         
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Row(children: [Expanded(child: Text('$saveMessage. رقم الوصل: ${invoiceToSave.receiptNumber}')),ReceiptCopy(invoiceToSave)])));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Row(children: [Expanded(child: Text('$saveMessage. رقم الوصل: ${invoiceToSave.receiptNumber}$printWarning')),ReceiptCopy(invoiceToSave)])));
         ref.read(salesSessionProvider.notifier).closeSession(ref.read(salesSessionProvider).activeIndex);
         if (isMobile) Navigator.pop(context);
       }

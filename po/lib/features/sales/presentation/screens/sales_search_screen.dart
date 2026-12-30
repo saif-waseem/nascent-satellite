@@ -224,10 +224,10 @@ class _SalesInvoiceDetailView extends HookConsumerWidget {
                   final printer = ref.read(printingServiceProvider);
                   final shopInfo = ref.read(tenantProvider).asData?.value;
                   if (shopInfo != null) {
-                    await printer.printSalesInvoice(
+                    await showPrintFailure(context, printer.printSalesInvoice(
                       invoice: invoice, 
                       shopInfo: shopInfo,
-                    );
+                    ));
                   }
                 },
               ),

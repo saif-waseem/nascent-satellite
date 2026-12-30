@@ -3,11 +3,10 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:printing/printing.dart';
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
-import 'package:permission_handler/permission_handler.dart';
+import '../../../../core/utils/bluetooth_printing_service.dart';
 import '../../data/printer_settings_repository.dart';
 import '../../data/app_settings_repository.dart';
 import '../../../../core/utils/printing_service.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 class DevicesTab extends HookConsumerWidget {
   const DevicesTab({super.key});
@@ -89,8 +88,9 @@ class DevicesTab extends HookConsumerWidget {
               title: 'طابعة باركود بلوتوث (اختياري)',
               subtitle: 'استخدم طابعة بلوتوث مخصصة للملصقات',
               isEnabled: pSettings.useBluetoothForLabels,
+              isLabel: true,
               macAddress: pSettings.bluetoothLabelPrinterMac,
-              onToggle: (val) => ref.read(printerSettingsRepositoryProvider).saveBluetoothLabelSettings(val, pSettings.bluetoothLabelPrinterMac),
+              onToggle: (val) => val ? _pickBluetoothPrinter(context, ref, isLabel: true) : ref.read(printerSettingsRepositoryProvider).saveBluetoothLabelSettings(false, pSettings.bluetoothLabelPrinterMac),
               onSearch: () => _pickBluetoothPrinter(context, ref, isLabel: true),
             ),
 
@@ -103,8 +103,9 @@ class DevicesTab extends HookConsumerWidget {
               title: 'طابعة وصلات بلوتوث (للجوال)',
               subtitle: 'تطبع مباشرة عبر البلوتوث للطابعات الحرارية',
               isEnabled: pSettings.useBluetooth,
+              isLabel: false,
               macAddress: pSettings.bluetoothPrinterMac,
-              onToggle: (val) => ref.read(printerSettingsRepositoryProvider).saveBluetoothSettings(val, pSettings.bluetoothPrinterMac),
+              onToggle: (val) => val ? _pickBluetoothPrinter(context, ref, isLabel: false) : ref.read(printerSettingsRepositoryProvider).saveBluetoothSettings(false, pSettings.bluetoothPrinterMac),
               onSearch: () => _pickBluetoothPrinter(context, ref, isLabel: false),
             ),
 
@@ -326,6 +327,7 @@ class DevicesTab extends HookConsumerWidget {
     required String title,
     required String subtitle,
     required bool isEnabled,
+    required bool isLabel,
     required String? macAddress,
     required Function(bool) onToggle,
     required VoidCallback onSearch,
@@ -342,17 +344,18 @@ class DevicesTab extends HookConsumerWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Column(
+                Expanded(child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                     Text(subtitle, style: const TextStyle(color: Colors.grey, fontSize: 12)),
                   ],
-                ),
+                )),
                 Switch(
                   value: isEnabled,
                   onChanged: (val) async {
                     await onToggle(val);
+                    if (!context.mounted) return;
                     ref.invalidate(printerSettingsProvider);
                   },
                 ),
@@ -368,19 +371,24 @@ class DevicesTab extends HookConsumerWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('الطابعة المقترنة:', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                        const Text('الطابعة المحفوظة', style: TextStyle(fontSize: 12, color: Colors.grey)),
                         Text(macAddress ?? 'لم يتم اختيار طابعة بلوتوث', 
                           style: TextStyle(
                             fontWeight: FontWeight.bold, 
-                            color: macAddress == null ? Colors.red : Colors.green
+                            color: macAddress == null ? Colors.red : null
                           )
                         ),
                       ],
                     ),
                   ),
-                  ElevatedButton.icon(
+                  IconButton(
+                    icon: const Icon(Icons.print_outlined),
+                    tooltip: 'طباعة اختبار عبر البلوتوث',
+                    onPressed: () => showPrintFailure(context, ref.read(printingServiceProvider).printTestPage(isReceipt: !isLabel)),
+                  ),
+                  IconButton(
                     icon: const Icon(Icons.search, size: 18),
-                    label: const Text('بحث بالبلوتوث'),
+                    tooltip: 'بحث بالبلوتوث',
                     onPressed: onSearch,
                   ),
                 ],
@@ -475,7 +483,7 @@ class DevicesTab extends HookConsumerWidget {
                                 // استخراج القيمة أو اعتماد 30 كقيمة افتراضية عند الفشل
                                 final double targetHeight = double.tryParse(testHeightController.text) ?? 30.0;
                                 
-                                await ref.read(printingServiceProvider).printBlankLabelTest(heightMm: targetHeight);
+                                await showPrintFailure(context, ref.read(printingServiceProvider).printBlankLabelTest(heightMm: targetHeight));
                               },
                               child: const Text("اختبار الطباعة"),
                             ),
@@ -488,7 +496,7 @@ class DevicesTab extends HookConsumerWidget {
                   IconButton(
                     icon: const Icon(Icons.print_outlined, color: Colors.blue),
                     tooltip: 'طباعة صفحة تجريبية',
-                    onPressed: () => ref.read(printingServiceProvider).printTestPage(isReceipt: title.contains('الوصلات')),
+                    onPressed: () => showPrintFailure(context, ref.read(printingServiceProvider).printTestPage(isReceipt: title.contains('الوصلات'))),
                   ),
                   const SizedBox(width: 4),
                 ],
@@ -615,105 +623,52 @@ class DevicesTab extends HookConsumerWidget {
        return;
     }
 
-    // Request Bluetooth permissions on Android
-    if (Theme.of(context).platform == TargetPlatform.android) {
-       final status = await [
-         Permission.bluetooth,
-         Permission.bluetoothConnect,
-         Permission.bluetoothScan,
-       ].request();
-       
-       if (status[Permission.bluetoothConnect] != PermissionStatus.granted) {
-         if (context.mounted) {
-           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('الرجاء منح صلاحيات البلوتوث للمتابعة')));
-         }
-         return;
-       }
-    }
-
-    final isBluetoothEnabled = await PrintBluetoothThermal.bluetoothEnabled;
-    if (!isBluetoothEnabled) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('الرجاء تفعيل البلوتوث أولاً')));
-      }
-      return;
-    }
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const AlertDialog(content: Row(children: [CircularProgressIndicator(), SizedBox(width: 16), Text('جاري جلب الأجهزة المقترنة...')])),
-    );
-    
-    final pairedDevices = await PrintBluetoothThermal.pairedBluetooths;
-    if (!context.mounted) return;
-    Navigator.pop(context); // pop loading
-
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('اختر طابعة بلوتوث'),
-        content: Container(
-          width: 300,
-          constraints: const BoxConstraints(maxHeight: 400),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (pairedDevices.isEmpty) 
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 20),
-                  child: Text('لم يتم العثور على أجهزة بلوتوث مقترنة.', textAlign: TextAlign.center),
-                )
-              else
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: pairedDevices.length,
-                    itemBuilder: (context, index) {
-                      final device = pairedDevices[index];
-                      String devName = 'Unknown';
-                      String devAddress = 'Unknown';
-                      
-                      try {
-                        final dynamic d = device;
-                        devName = d.name?.toString() ?? 'Device $index';
-                        // The package print_bluetooth_thermal uses 'macAdress' (one 'd')
-                        devAddress = d.macAdress?.toString() ?? d.mac?.toString() ?? d.address?.toString() ?? '---';
-                      } catch (e) {
-                        devName = device.toString();
-                        if (devName.contains('#')) {
-                          final parts = devName.split('#');
-                          devName = parts[0];
-                          devAddress = parts.length > 1 ? parts[1] : '---';
-                        }
-                      }
-                      
-                      return ListTile(
-                        leading: const Icon(Icons.bluetooth),
-                        title: Text(devName, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text(devAddress, style: const TextStyle(fontSize: 10)),
-                        onTap: () async {
-                          if (isLabel) {
-                            await ref.read(printerSettingsRepositoryProvider).saveBluetoothLabelSettings(true, devAddress);
-                          } else {
-                            await ref.read(printerSettingsRepositoryProvider).saveBluetoothSettings(true, devAddress);
-                          }
-                          ref.invalidate(printerSettingsProvider);
-                          if (context.mounted) Navigator.pop(context);
-                        },
-                      );
-                    },
-                  ),
-                ),
-              const Divider(),
-              const Text('إذا لم تجد طابعتك، تأكد من إقرانها أولاً من إعدادات الهاتف', style: TextStyle(fontSize: 11, color: Colors.grey), textAlign: TextAlign.center),
-            ],
-          ),
+    try {
+      final devices = await bluetoothPrinterProvider.getPairedDevices();
+      if (!context.mounted) return;
+      final device = await showDialog<BluetoothInfo>(
+        context: context,
+        builder: (dialog) => SimpleDialog(
+          title: const Text('اختر طابعة بلوتوث'),
+          children: [
+            for (final d in devices)
+              ListTile(
+                leading: const Icon(Icons.bluetooth),
+                title: Text(d.name),
+                subtitle: Text(d.macAdress),
+                onTap: () => Navigator.pop(dialog, d),
+              ),
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('إذا لم تجد الطابعة، أقرنها من إعدادات الهاتف أولاً.'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('إغلاق')),
-        ],
-      ),
-    );
+      );
+      if (device == null || !context.mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      final waiting = messenger.showSnackBar(const SnackBar(content: Text('جارٍ اختبار الاتصال بالطابعة…')));
+      try {
+        await bluetoothPrinterProvider.probe(device.macAdress);
+      } finally {
+        waiting.close();
+      }
+      if (!context.mounted) return;
+      final repo = ref.read(printerSettingsRepositoryProvider);
+      if (isLabel) {
+        await repo.saveBluetoothLabelSettings(true, device.macAdress);
+      } else {
+        await repo.saveBluetoothSettings(true, device.macAdress);
+      }
+      if (!context.mounted) return;
+      ref.invalidate(printerSettingsProvider);
+      messenger.showSnackBar(const SnackBar(content: Text('نجح اختبار الاتصال. سيُعاد الاتصال عند كل طباعة.')));
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(e is PrinterFailure ? e.message : 'تعذّر اختيار الطابعة. تأكد من الإقران والصلاحيات.'),
+        ));
+      }
+    }
   }
 }

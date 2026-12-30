@@ -24,7 +24,7 @@ class PurchaseInvoiceDetailScreen extends HookConsumerWidget {
           IconButton(
             icon: const Icon(Icons.print),
             onPressed: () {
-              ref.read(printingServiceProvider).printPurchaseInvoice(invoice);
+              showPrintFailure(context, ref.read(printingServiceProvider).printPurchaseInvoice(invoice));
             },
             tooltip: 'إعادة طباعة الفاتورة',
           ),

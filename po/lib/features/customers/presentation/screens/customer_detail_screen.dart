@@ -156,7 +156,7 @@ class _InvoiceTile extends ConsumerWidget {
             InkWell(
               onTap: () {
                 if (shopInfo != null) {
-                  ref.read(printingServiceProvider).printSalesInvoice(invoice: invoice, shopInfo: shopInfo!);
+                  showPrintFailure(context, ref.read(printingServiceProvider).printSalesInvoice(invoice: invoice, shopInfo: shopInfo!));
                 }
               },
               child: const Row(

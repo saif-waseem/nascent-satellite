@@ -594,12 +594,12 @@ class _InventoryItemTile extends ConsumerWidget {
               else if (value == 2) {
                  final tenant = ref.read(tenantProvider).value;
                  if (tenant != null && product.barcode != null && product.barcode!.isNotEmpty) {
-                    ref.read(printingServiceProvider).printBarcodeLabel(
+                    showPrintFailure(context, ref.read(printingServiceProvider).printBarcodeLabel(
                       name: product.name,
                       barcode: product.barcode!,
                       price: product.price,
                       currency: tenant.currencyUnit,
-                    );
+                    ));
                  }
               }
             },
@@ -650,12 +650,12 @@ class _InventoryItemTile extends ConsumerWidget {
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('المنتج لا يحتوي على باركود')));
                     return;
                   }
-                  ref.read(printingServiceProvider).printBarcodeLabel(
+                  showPrintFailure(context, ref.read(printingServiceProvider).printBarcodeLabel(
                     name: product.name,
                     barcode: product.barcode!,
                     price: product.price,
                     currency: tenant.currencyUnit,
-                  );
+                  ));
                 },
               ),
               IconButton(

@@ -30,10 +30,10 @@ class SalesInvoiceDetailScreen extends ConsumerWidget {
             icon: const Icon(Icons.print),
             onPressed: () {
               if (shopInfo != null) {
-                ref.read(printingServiceProvider).printSalesInvoice(
+                showPrintFailure(context, ref.read(printingServiceProvider).printSalesInvoice(
                   invoice: invoice, 
                   shopInfo: shopInfo,
-                );
+                ));
               }
             },
             tooltip: 'إعادة طباعة',

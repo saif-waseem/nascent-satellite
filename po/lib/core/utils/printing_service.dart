@@ -1,6 +1,3 @@
-import 'dart:typed_data';
-import 'dart:ui' as ui;
-import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -15,7 +12,6 @@ import '../../features/reports/data/report_repository.dart';
 import 'package:intl/intl.dart';
 import 'bluetooth_printing_service.dart';
 import 'tspl_generator.dart';
-import 'package:image/image.dart' as img;
 
 
 class PrintingService {
@@ -293,7 +289,7 @@ class PrintingService {
       ),
     );
 
-    final bytes = await _saveWithRecovery(pdf);
+    final bytes = await pdf.save();
     await _printPdf(bytes, settings.receiptPrinterId, format: pageFormat, useDirectPrint: useDirectPrint || (settings.receiptPrinterId != null), isLabel: false);
   }
 
@@ -367,20 +363,9 @@ class PrintingService {
 
     if (batch.isEmpty) return;
     
-    final useBluetooth = settings.useBluetoothForLabels;
-    final bluetoothMac = settings.bluetoothLabelPrinterMac;
-
-    if (useBluetooth && bluetoothMac != null) {
-       try {
-         final connected = await bluetoothPrinterProvider.connect(bluetoothMac);
-         if (connected) {
-           await bluetoothPrinterProvider.printCustomImage(Uint8List.fromList(batch));
-           await bluetoothPrinterProvider.disconnect();
-         }
-       } catch (e) {
-          debugPrint('Bluetooth raw print error: $e');
-       }
-       return;
+    if (settings.useBluetoothForLabels) {
+      await bluetoothPrinterProvider.send(settings.bluetoothLabelPrinterMac, Stream.value(batch));
+      return;
     }
 
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows && printerName != null && printerName.isNotEmpty) {
@@ -473,7 +458,7 @@ class PrintingService {
     }
 
     if (pdf.document.pdfPageList.pages.isNotEmpty) {
-      final Uint8List pdfBytes = await _saveWithRecovery(pdf);
+      final Uint8List pdfBytes = await pdf.save();
       
       await _printPdf(
         pdfBytes, 
@@ -525,29 +510,8 @@ class PrintingService {
       );
     }
 
-    // أمر الطباعة الفعلي
-    if (doc.document.pdfPageList.pages.isNotEmpty && printerName != null && printerName.isNotEmpty) {
-      Printer? printer;
-      try {
-        final printers = await Printing.listPrinters();
-        printer = printers.firstWhere(
-            (p) => p.name == printerName || p.url == printerName);
-      } catch (_) {
-        printer = Printer(url: printerName, name: printerName);
-      }
-      
-      final bytes = await doc.save();
-      await Printing.directPrintPdf(
-        printer: printer, 
-        format: customPageFormat, 
-        usePrinterSettings: false, // لضمان تمرير الارتفاع المخصص من الكود للويندوز
-        dynamicLayout: false, 
-        onLayout: (PdfPageFormat format) async => bytes,
-      );
-    } else {
-      final bytes = await doc.save();
-      await Printing.layoutPdf(onLayout: (_) async => bytes, format: customPageFormat);
-    }
+    await _printPdf(await doc.save(), printerName, format: customPageFormat,
+        isLabel: true, useDirectPrint: true, dynamicLayout: false);
   }
 
   Future<void> printPurchaseInvoice(PurchaseInvoiceModel invoice) async {
@@ -640,13 +604,27 @@ class PrintingService {
       ),
     );
 
-    final Uint8List pdfBytes = await _saveWithRecovery(pdf);
+    final Uint8List pdfBytes = await pdf.save();
     await _printPdf(pdfBytes, settings.receiptPrinterId, format: pageFormat, useDirectPrint: settings.receiptPrinterId != null, isLabel: false);
   }
 
   Future<void> _printPdf(Uint8List pdfBytes, String? printerName, {PdfPageFormat? format, bool useDirectPrint = false, bool isLabel = false, bool usePrinterSettings = false, bool dynamicLayout = true}) async {
     final settings = await _repo.getSettings();
     final effectiveFormat = format ?? PdfPageFormat.roll80;
+
+    if (isLabel ? settings.useBluetoothForLabels : settings.useBluetooth) {
+      final mac = isLabel ? settings.bluetoothLabelPrinterMac : settings.bluetoothPrinterMac;
+      final dots = switch (settings.receiptPreset) {
+        ReceiptPreset.thermal58 => 384,
+        ReceiptPreset.thermal80 => 576,
+        _ => null,
+      };
+      final dpi = isLabel || dots == null ? 203.2 : dots * 72 / effectiveFormat.width;
+      final pages = Printing.raster(pdfBytes, dpi: dpi);
+      await bluetoothPrinterProvider.send(mac,
+        pages.map((page) => escPosPage(page, receipt: !isLabel)));
+      return;
+    }
 
     if (useDirectPrint && printerName != null && printerName.isNotEmpty) {
       try {
@@ -676,27 +654,6 @@ class PrintingService {
       }
     }
 
-    final useBluetooth = isLabel ? settings.useBluetoothForLabels : settings.useBluetooth;
-    final bluetoothMac = isLabel ? settings.bluetoothLabelPrinterMac : settings.bluetoothPrinterMac;
-
-    if (useBluetooth && bluetoothMac != null) {
-       try {
-         final connected = await bluetoothPrinterProvider.connect(bluetoothMac);
-         if (connected) {
-           // We need raster image for bluetooth thermal printing since they usually don't support PDF directly
-           // Remove pages: [0] to print all pages in the PDF
-           await for (var page in Printing.raster(pdfBytes, dpi: 200)) {
-              final imageBytes = await page.toPng();
-              await bluetoothPrinterProvider.printCustomImage(imageBytes);
-           }
-           await bluetoothPrinterProvider.disconnect();
-           return;
-         }
-       } catch(e) {
-          debugPrint('Bluetooth print error: $e.');
-       }
-    }
-
     await Printing.layoutPdf(
       format: effectiveFormat,
       onLayout: (PdfPageFormat f) async => pdfBytes,
@@ -704,54 +661,12 @@ class PrintingService {
     );
   }
 
-  Future<Uint8List> _saveWithRecovery(pw.Document pdf) async {
-    try {
-      return await pdf.save();
-    } catch (e) {
-      debugPrint('Failed to save PDF: $e');
-      // Create empty fallback
-      final empty = pw.Document();
-      empty.addPage(pw.Page(build: (context) => pw.Center(child: pw.Text('Error generating PDF'))));
-      return await empty.save();
-    }
-  }
-
-  List<int> _buildEscPosImageBytes(img.Image image) {
-    final gray = img.grayscale(image);
-    final width = gray.width;
-    final height = gray.height;
-    final bytesPerLine = (width + 7) ~/ 8;
-    final bytes = <int>[];
-    
-    // GS v 0 - Raster bit image command
-    bytes.addAll([
-      0x1D, 0x76, 0x30, 0x00,
-      bytesPerLine & 0xFF,
-      (bytesPerLine >> 8) & 0xFF,
-      height & 0xFF,
-      (height >> 8) & 0xFF,
-    ]);
-    
-    for (int y = 0; y < height; y++) {
-      for (int xb = 0; xb < bytesPerLine; xb++) {
-        int byteVal = 0;
-        for (int bit = 0; bit < 8; bit++) {
-          final x = xb * 8 + bit;
-          if (x < width) {
-            final pixel = gray.getPixel(x, y);
-            if (pixel.luminanceNormalized < 0.5) {
-              byteVal |= (0x80 >> bit);
-            }
-          }
-        }
-        bytes.add(byteVal);
-      }
-    }
-    return bytes;
-  }
-
   Future<void> openCashDrawer() async {
     final settings = await _repo.getSettings();
+    if (settings.useBluetooth) {
+      await bluetoothPrinterProvider.send(settings.bluetoothPrinterMac, Stream.value([27, 112, 0, 25, 250]));
+      return;
+    }
     if (settings.receiptPrinterId == null || settings.receiptPrinterId!.isEmpty) return;
 
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
@@ -765,15 +680,6 @@ class PrintingService {
       } catch (e) {
         debugPrint('Failed to open cash drawer: $e');
       }
-    } else if (settings.useBluetooth && settings.bluetoothPrinterMac != null) {
-       // Typically sending ESC POS command [27, 112, 0, 25, 250] to bluetooth printer opens drawer if connected to it
-       try {
-         final connected = await bluetoothPrinterProvider.connect(settings.bluetoothPrinterMac!);
-         if (connected) {
-           await bluetoothPrinterProvider.printCustomImage(Uint8List.fromList([27, 112, 0, 25, 250]));
-           await bluetoothPrinterProvider.disconnect();
-         }
-       } catch (_) {}
     }
   }
 
@@ -789,10 +695,14 @@ class PrintingService {
     final arabicFont = await _loadArabicFont();
     final pdf = pw.Document();
 
+    if (!isReceipt && settings.labelProtocol == LabelPrinterProtocol.tspl) {
+      await printBlankLabelTest(heightMm: settings.customHeight);
+      return;
+    }
     final format = isReceipt 
       ? (settings.receiptPreset == ReceiptPreset.custom 
           ? PdfPageFormat(settings.customWidth * PdfPageFormat.mm, (settings.customHeight > 0 ? settings.customHeight : 100) * PdfPageFormat.mm, marginAll: settings.customMargin * PdfPageFormat.mm)
-          : PdfPageFormat.roll80)
+          : settings.receiptPreset == ReceiptPreset.thermal58 ? PdfPageFormat.roll57 : PdfPageFormat.roll80)
       : (settings.labelPreset == LabelPreset.custom
           ? PdfPageFormat(settings.customWidth * PdfPageFormat.mm, (settings.customHeight > 0 ? settings.customHeight : 40) * PdfPageFormat.mm, marginAll: settings.customMargin * PdfPageFormat.mm)
           : const PdfPageFormat(40 * PdfPageFormat.mm, 30 * PdfPageFormat.mm));
@@ -827,7 +737,7 @@ class PrintingService {
       ),
     );
 
-    final bytes = await _saveWithRecovery(pdf);
+    final bytes = await pdf.save();
     final printerId = isReceipt ? settings.receiptPrinterId : settings.labelPrinterId;
     await _printPdf(bytes, printerId, format: format, useDirectPrint: printerId != null && printerId.isNotEmpty, isLabel: !isReceipt);
   }
@@ -869,7 +779,7 @@ class PrintingService {
       ),
     );
 
-    final bytes = await _saveWithRecovery(pdf);
+    final bytes = await pdf.save();
     await _printPdf(bytes, settings.receiptPrinterId, format: PdfPageFormat.roll80, useDirectPrint: true);
   }
 
@@ -915,7 +825,7 @@ class PrintingService {
       ),
     );
 
-    final bytes = await _saveWithRecovery(pdf);
+    final bytes = await pdf.save();
     await _printPdf(bytes, settings.receiptPrinterId, format: PdfPageFormat.roll80, useDirectPrint: true);
   }
 
@@ -934,3 +844,15 @@ class PrintingService {
 }
 
 final printingServiceProvider = Provider((ref) => PrintingService(ref.watch(printerSettingsRepositoryProvider)));
+
+Future<void> showPrintFailure(BuildContext context, Future<void> job) async {
+  try {
+    await job;
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(e is PrinterFailure ? e.message : 'تعذّرت الطباعة. تحقق من إعدادات الطابعة والورق.'),
+      ));
+    }
+  }
+}

@@ -79,12 +79,12 @@ class ReportsScreen extends HookConsumerWidget {
                 final staff = selectedStaffId.value != null 
                   ? staffAsync.asData?.value.firstWhere((s) => s.id == selectedStaffId.value).name 
                   : null;
-                ref.read(printingServiceProvider).printFinancialReport(
+                showPrintFailure(context, ref.read(printingServiceProvider).printFinancialReport(
                   report: report,
                   start: startDate.value,
                   end: endDate.value,
                   staffName: staff,
-                );
+                ));
               },
               tooltip: 'طباعة التقرير الحالي',
             ),
@@ -434,11 +434,11 @@ class ReportsScreen extends HookConsumerWidget {
             icon: const Icon(Icons.print),
             label: const Text('طباعة'),
             onPressed: () {
-              ref.read(printingServiceProvider).printShiftReport(
+              showPrintFailure(context, ref.read(printingServiceProvider).printShiftReport(
                 shift: s,
                 actualCash: s.closingBalanceActual ?? 0,
                 expectedCash: s.closingBalanceExpected ?? 0,
-              );
+              ));
             },
           )),
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق')),

@@ -178,11 +178,11 @@ class _CloseShiftDialog extends HookConsumerWidget {
           TextButton(onPressed: () => showSummary.value = false, child: const Text('تعديل المبلغ')),
           TextButton.icon(
             onPressed: () {
-              ref.read(printingServiceProvider).printShiftReport(
+              showPrintFailure(context, ref.read(printingServiceProvider).printShiftReport(
                 shift: shift,
                 actualCash: actual,
                 expectedCash: expected,
-              );
+              ));
             },
             icon: const Icon(Icons.print),
             label: const Text('طباعة التقرير'),

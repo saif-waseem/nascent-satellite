@@ -83,7 +83,7 @@ class PurchaseHistoryScreen extends HookConsumerWidget {
                     const SizedBox(width: 8),
                     IconButton(
                       icon: const Icon(Icons.print, size: 20, color: Colors.blue),
-                      onPressed: () => ref.read(printingServiceProvider).printPurchaseInvoice(invoice),
+                      onPressed: () => showPrintFailure(context, ref.read(printingServiceProvider).printPurchaseInvoice(invoice)),
                     ),
                   ],
                 ),

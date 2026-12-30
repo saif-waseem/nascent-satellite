@@ -67,6 +67,31 @@ class ProductRepository {
       _refreshes.putIfAbsent(tenantId, () => _refreshProducts(tenantId)
           .whenComplete(() { _refreshes.remove(tenantId); }));
 
+  // Lists can open while a complete catalog refresh runs. Import/export still
+  // explicitly awaits getProducts so it never mistakes one page for the catalog.
+  final _displayRefresh = <String, Future<List<ProductModel>>>{};
+
+  Future<List<ProductModel>> displayProducts(String tenant) async {
+    if (LocalDbService.storesOnlyLocally(tenant)) return getProducts(tenant);
+    List<ProductModel> local() => _box.values
+        .where((p) => p.tenantId == tenant && !p.isArchived).toList()
+        ..sort((a, b) => a.name.compareTo(b.name));
+    final cached = local();
+    final status = _ref.read(syncStatusProvider);
+    if (!status.isCloudAllowed || !status.isOnline) return cached;
+    final refresh = _displayRefresh.putIfAbsent(tenant, () async {
+      try {
+        final rows = await getProducts(tenant);
+        if (_ref.mounted && !listEquals(cached, rows)) _notifyStockChanged();
+        return rows;
+      } finally {
+        _displayRefresh.remove(tenant);
+      }
+    });
+    if (cached.isNotEmpty) return cached;
+    return refresh.timeout(const Duration(seconds: 4), onTimeout: local);
+  }
+
   Future<List<ProductModel>> _refreshProducts(String tenantId) async {
     if(_onLan(tenantId)){
       final lan=await LanSession.open(tenantId,'pos');
@@ -146,12 +171,12 @@ class ProductRepository {
   }
 
   Future<List<ProductModel>> _sharedBalances(String tenant, List<ProductModel> products) async {
-    if (LocalDbService.storesOnlyLocally(tenant) || products.isEmpty || !_ref.read(syncStatusProvider).isCloudAllowed) return products;
+    if (LocalDbService.storesOnlyLocally(tenant) || products.isEmpty || !_ref.read(syncStatusProvider).isOnline || !_ref.read(syncStatusProvider).isCloudAllowed) return products;
     final service = _ref.read(cashierStockProvider);
     if (!await service.linked(tenant)) return products;
     try {
       final pending = pendingProducts(tenant);
-      final balances = await service.balances(tenant, products.where((p) => p.variants.isEmpty).map((p) => p.id));
+      final balances = await service.balances(tenant, products.where((p) => p.variants.isEmpty).map((p) => p.id)).timeout(const Duration(seconds: 3));
       pending.addAll(pendingProducts(tenant));
       final merged = <ProductModel>[];
       for (final p in products) {
@@ -313,7 +338,7 @@ class ProductRepository {
       debugPrint('Local Barcode Lookup Error: $e');
     }
 
-    if (LocalDbService.storesOnlyLocally(tenantId) || !_ref.read(syncStatusProvider).isCloudAllowed) return null;
+    if (LocalDbService.storesOnlyLocally(tenantId) || !_ref.read(syncStatusProvider).isOnline || !_ref.read(syncStatusProvider).isCloudAllowed) return null;
       
     bool usable(ProductModel p) => p.tenantId == tenantId && p.barcode == barcode &&
         !p.isArchived && !_box.containsKey(p.id) && !pendingProducts(tenantId).contains(p.id);
@@ -528,7 +553,7 @@ class ProductRepository {
   }
 
   Future<({List<ProductModel> products, String? lastDocId})> getProductsPaginated(String tenantId, {int limit = 50, String? lastDocId}) async {
-    if(lastDocId==null && !LocalDbService.storesOnlyLocally(tenantId)) await getProducts(tenantId);
+    if(lastDocId==null && !LocalDbService.storesOnlyLocally(tenantId)) await displayProducts(tenantId);
     final allProducts = _box.values.where((p) => p.tenantId == tenantId && !p.isArchived).toList();
     allProducts.sort((a, b) => a.id.compareTo(b.id));
 

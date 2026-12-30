@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gd_lan/local_books.dart';
@@ -248,6 +249,25 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+  test('D reopens protected staff and permissions only for the same shop and device during outage', () async {
+    FlutterSecureStorage.setMockInitialValues({'seat_key_pos':'fixture'});
+    final online = StaffRepository(plan('D'), call: (_, request) async => {
+      'rows': request['table'] == 'staff'
+        ? [employee.toJson(), employee.copyWith(tenantId: 'other').toJson()]
+        : [role.toJson()]
+    });
+    expect((await online.watchStaff('shop').first).single, employee);
+    expect((await online.watchRoles('shop').first).single, role);
+    final offline = StaffRepository(plan('D'), online: false);
+    expect((await offline.watchStaff('shop').first).single, employee);
+    expect((await offline.watchRoles('shop').first).single, role);
+    await expectLater(offline.watchStaff('other').first, throwsStateError);
+    final denied = StaffRepository(plan('D'), call: (_, request) async => throw StateError('403'));
+    await expectLater(denied.watchStaff('shop').first, throwsStateError);
+    await expectLater(offline.watchStaff('shop').first, throwsA(isA<SocketException>()));
+    await const FlutterSecureStorage().write(key: 'seat_key_pos', value: 'replaced');
+    await expectLater(offline.watchRoles('shop').first, throwsA(isA<SocketException>()));
+  });
   test(
     'D sends a scoped management request and requires confirmation',
     () async {

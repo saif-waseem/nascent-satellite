@@ -1,3 +1,5 @@
+import 'dart:convert';
+import '../../../core/providers/network_provider.dart';
 import 'package:gd_lan/gd_lan.dart';
 import 'package:shared_models/shared_models.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -23,6 +25,7 @@ class CategoryRepository {
       return;
     }
     await CategoryCatalog.save(tenant,category);
+    await ref.read(sharedPreferencesProvider).remove('pos_d_categories/${Uri.encodeComponent(tenant)}');
     await ref.read(firestoreRestServiceProvider).setDocument('categories/${category.id}',
         {...category.toJson(), 'tenantId':tenant}, isUpdate:true);
   }
@@ -34,6 +37,7 @@ class CategoryRepository {
       return;
     }
     await CategoryCatalog.remove(tenant,id);
+    await ref.read(sharedPreferencesProvider).remove('pos_d_categories/${Uri.encodeComponent(tenant)}');
     await ref.read(firestoreRestServiceProvider).deleteDocument('categories/$id');
   }
 
@@ -44,12 +48,27 @@ class CategoryRepository {
       return [for(final key in box.keys.whereType<String>()) if(key.startsWith('$tenant/')) box.get(key)!]
           ..sort((a,b)=>a.name.compareTo(b.name));
     }
+    final prefs = ref.read(sharedPreferencesProvider);
+    final key = 'pos_d_categories/${Uri.encodeComponent(tenant)}';
+    List<CategoryModel> saved() {
+      try {
+        final rows = jsonDecode(prefs.getString(key) ?? '[]') as List;
+        return rows.cast<Map<String,dynamic>>().map(CategoryModel.fromJson).toList();
+      } on Object {
+        return [];
+      }
+    }
+    if (!ref.read(networkAvailableProvider)) return saved();
     final legacy = ref.read(firestoreRestServiceProvider).runQuery('categories', {
       'where': {'fieldFilter':{'field':{'fieldPath':'tenantId'}, 'op':'EQUAL','value':{'stringValue':tenant}}}
     }).then((rows)=>rows.map(CategoryModel.fromJson).toList());
     List<CategoryModel> primary;
-    try { primary = await CategoryCatalog.read(tenant); } catch (_) { return legacy; }
-    return CategoryCatalog.merge(primary, await legacy);
+    try { primary = await CategoryCatalog.read(tenant).timeout(const Duration(seconds: 4)); } catch (_) {
+      return CategoryCatalog.merge(saved(), await legacy);
+    }
+    final categories = CategoryCatalog.merge(primary, await legacy);
+    await prefs.setString(key, jsonEncode(categories.map((c) => c.toJson()).toList()));
+    return categories;
   }
 }
 final categoryRepositoryProvider = Provider((ref) => CategoryRepository(ref));

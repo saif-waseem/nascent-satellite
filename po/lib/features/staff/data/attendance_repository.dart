@@ -1,3 +1,4 @@
+import '../../../core/providers/network_provider.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -123,12 +124,15 @@ class AttendanceRepository {
     if (!_plan(shop).isPosCloudAllowed) {
       throw StateError('الدوام السحابي غير متاح');
     }
-    final result = await call(shop, {
+    final pending = call(shop, {
       'table': 'attendance',
       'op': op,
       'since': ?since,
       'row': ?row,
     });
+    final result = await (op == 'list'
+        ? pending.timeout(const Duration(seconds: 4))
+        : pending);
     if (result['saved'] != true) throw StateError('تعذر تأكيد العملية');
     return result;
   }
@@ -364,6 +368,12 @@ final attendanceRepositoryProvider = Provider((ref) {
 final attendanceFeedProvider = StreamProvider.autoDispose
     .family<AttendanceRecords, String>((ref, shop) {
       final repo = ref.watch(attendanceRepositoryProvider);
+      if (ref.watch(tenantProvider).value?.isPosCloudAllowed == true &&
+          !ref.watch(networkAvailableProvider)) {
+        return Stream<AttendanceRecords>.error(
+          StateError('يلزم الاتصال لتحديث سجل الدوام'),
+        );
+      }
       final prefs = ref.watch(sharedPreferencesProvider);
       return repo
           .recover(shop, prefs)
@@ -372,13 +382,14 @@ final attendanceFeedProvider = StreamProvider.autoDispose
           })
           .asStream()
           .asyncExpand((_) => repo.watch(shop));
-    });
+    }, retry: (_, __) => null);
 final dailyAttendanceProvider = FutureProvider.autoDispose
     .family<AttendanceRecords, ({String tenantId, DateTime date})>(
       (ref, args) async => AttendanceRepository.day(
         await ref.watch(attendanceFeedProvider(args.tenantId).future),
         args.date,
       ),
+      retry: (_, __) => null,
     );
 final activeAttendanceProvider = FutureProvider.autoDispose
     .family<AttendanceModel?, ({String tenantId, String staffId})>(
@@ -386,6 +397,7 @@ final activeAttendanceProvider = FutureProvider.autoDispose
         await ref.watch(attendanceFeedProvider(args.tenantId).future),
         args.staffId,
       ),
+      retry: (_, __) => null,
     );
 final attendanceHistoryProvider = FutureProvider.autoDispose
     .family<AttendanceRecords, ({String tenantId, String? staffId})>(
@@ -393,4 +405,5 @@ final attendanceHistoryProvider = FutureProvider.autoDispose
         await ref.watch(attendanceFeedProvider(args.tenantId).future),
         args.staffId,
       ),
+      retry: (_, __) => null,
     );

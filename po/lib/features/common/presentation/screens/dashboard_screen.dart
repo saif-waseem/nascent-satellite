@@ -338,7 +338,18 @@ class DashboardScreen extends HookConsumerWidget {
                 )).toList(),
               ),
               loading: () => const CircularProgressIndicator(),
-              error: (_, __) => const Text('فشل تحميل قائمة الموظفين'),
+              error: (error, _) => Column(children: [
+                const Text('تعذّر فتح قائمة الموظفين. اتصل بالإنترنت لتحديث بيانات الدخول ثم أعد المحاولة.'),
+                TextButton.icon(
+                  onPressed: () {
+                    final shop = ref.read(tenantIdProvider);
+                    ref.invalidate(staffListProvider(shop));
+                    ref.invalidate(roleListProvider(shop));
+                  },
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('إعادة المحاولة'),
+                ),
+              ]),
             ),
           ],
         ),

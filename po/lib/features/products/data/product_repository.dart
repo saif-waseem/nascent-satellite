@@ -1,3 +1,4 @@
+import '../../../core/services/media_service.dart';
 import 'package:gd_lan/gd_lan.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -250,6 +251,21 @@ class ProductRepository {
     final patch={for(final e in next.entries)
       if(!{'id','tenant_id','rating','sales_count'}.contains(e.key) && (before==null || jsonEncode(previous[e.key])!=jsonEncode(e.value))) e.key:e.value};
     if(after!=null && before!=null && patch.isEmpty)return;
+    // A photo upload must not prevent a newly created product from reaching the catalog.
+    if (before == null && after != null && after.images.any((v) => !MediaService.remote(v))) {
+      final remote = after.images.where(MediaService.remote).toList();
+      final now = DateTime.now();
+      SyncQueueItem job(String action, Map<String,dynamic> change, Map<String,dynamic> prior, ProductModel backup) =>
+        SyncQueueItem(id:id,collectionPath:'catalog/$id', action:SyncAction.update,
+          createdAt:action == 'create' ? now : now.add(const Duration(microseconds:1)),
+          data:{'id':id,'tenantId':tenant,'operation':const Uuid().v4(),'action':action,
+            'patch':change,'before':prior,'backup':backup.toJson()});
+      await LocalDbService.getBox<SyncQueueItem>('sync_queue').addAll([
+        job('create', {...patch,'images':remote}, {}, after.copyWith(images:remote)),
+        job('patch', {'images':after.images}, {'images':remote}, after),
+      ]);
+      return;
+    }
     await LocalDbService.addToSyncQueue(collectionPath:'catalog/$id',action:SyncAction.update,data:{
       'id':id,'tenantId':tenant,'operation':const Uuid().v4(),'action':after==null?'delete':before==null?'create':'patch',
       'patch':patch,'before':{...?undoExpected,if(before!=null)for(final key in patch.keys)key:previous[key]},

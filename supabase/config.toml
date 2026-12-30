@@ -15,3 +15,7 @@ verify_jwt = false
 [functions.ledger-read]
 # Server verifies the licensed seat or matching activation proof.
 verify_jwt = false
+
+[functions.pos-media]
+# gd_device_seat checks the existing POS device and D tier before a storage write.
+verify_jwt = false

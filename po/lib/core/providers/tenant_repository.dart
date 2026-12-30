@@ -11,7 +11,7 @@ class TenantRepository {
   Future<void> updateTenant(TenantModel previous, TenantModel tenant) async {
     final changes = tenant.settingsChangesSince(previous);
     if (changes.isEmpty) return;
-    if (tenant.id == 'local_default') {
+    if (LocalDbService.storesOnlyLocally(tenant.id)) {
       await LocalDbService.getBox<TenantModel>('tenants').put(tenant.id, tenant);
       return;
     }

@@ -17,12 +17,20 @@ class SyncStatus {
   final bool isOnline;
   final bool isCloudAllowed;
   final int pendingWritesCount;
+  final int completedWritesCount;
+
+  SyncStatus withPending(int count) => copyWith(
+    pendingWritesCount: count,
+    completedWritesCount: pendingWritesCount == 0 ? 0 :
+        completedWritesCount + (pendingWritesCount - count).clamp(0, pendingWritesCount),
+  );
 
   SyncStatus({
     required this.syncState,
     required this.isOnline,
     this.isCloudAllowed = false,
     this.pendingWritesCount = 0,
+    this.completedWritesCount = 0,
   });
 
   SyncStatus copyWith({
@@ -30,14 +38,22 @@ class SyncStatus {
     bool? isOnline,
     bool? isCloudAllowed,
     int? pendingWritesCount,
+    int? completedWritesCount,
   }) {
     return SyncStatus(
       syncState: syncState ?? this.syncState,
       isOnline: isOnline ?? this.isOnline,
       isCloudAllowed: isCloudAllowed ?? this.isCloudAllowed,
       pendingWritesCount: pendingWritesCount ?? this.pendingWritesCount,
+      completedWritesCount: completedWritesCount ?? this.completedWritesCount,
     );
   }
+}
+
+bool belongsToShop(SyncQueueItem item, String? tenant) {
+  if (tenant == null || tenant.isEmpty) return false;
+  final owner = item.data['tenantId'] ?? item.data['_queueTenant'];
+  return owner == tenant || (owner == null && item.collectionPath == 'tenants/$tenant');
 }
 
 class SyncStatusNotifier extends Notifier<SyncStatus> {
@@ -66,43 +82,52 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
         scheduleMicrotask(syncPending);
       }
     });
-    _init();
+    final pending = _init(tenant?.id);
     if (canSync) scheduleMicrotask(() { if (ref.mounted && _canCloudSync) syncPending(); });
 
     return SyncStatus(
-      syncState: canSync ? SyncState.synced : SyncState.localOnly,
+      syncState: !canSync ? SyncState.localOnly : pending == 0 ? SyncState.synced : SyncState.syncing,
       isOnline: true,
       isCloudAllowed: cloudAllowed,
-      pendingWritesCount: LocalDbService.getBox<SyncQueueItem>(
-        'sync_queue',
-      ).length,
+      pendingWritesCount: pending,
     );
   }
 
-  void _init() {
+  int _count(String? tenant) => LocalDbService.getBox<SyncQueueItem>('sync_queue')
+      .values.where((item)=>belongsToShop(item,tenant)).length;
+
+  int _init(String? tenant) {
     final box = LocalDbService.getBox<SyncQueueItem>('sync_queue');
 
-    // Watch queue changes
-    _queueSub = box.watch().listen((_) {
-      state = state.copyWith(pendingWritesCount: box.length);
-      if (state.isOnline && _canCloudSync) {
-        syncPending();
+    // Keep tenant counts independent even if a second shop has pending writes.
+    final owned = {for (final item in box.values) if (belongsToShop(item, tenant)) item.key};
+    _queueSub = box.watch().listen((event) {
+      if (!ref.mounted) return;
+      final belongs = !event.deleted && belongsToShop(event.value as SyncQueueItem, tenant);
+      if (belongs ? !owned.add(event.key) : !owned.remove(event.key)) return;
+      state = state.withPending(owned.length);
+      if (!_running && belongs && state.isOnline && _canCloudSync) {
+        unawaited(syncPending());
+      } else if (belongs && _running) {
+        _needsAnotherPass = true;
       }
       _updateSyncState();
     });
 
     // Connectivity
     _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
-      final isOnline =
-          results.contains(ConnectivityResult.mobile) ||
-          results.contains(ConnectivityResult.wifi) ||
-          results.contains(ConnectivityResult.ethernet);
+      if (!ref.mounted) return;
+      final isOnline = results.any((r) => r != ConnectivityResult.none);
       state = state.copyWith(isOnline: isOnline);
       if (isOnline && _canCloudSync) {
         syncPending();
       }
       _updateSyncState();
+    }, onError: (_) {
+      // A missing connectivity signal must not disable scheduled retries.
+      if (ref.mounted) state = state.copyWith(isOnline: true);
     });
+    return owned.length;
   }
 
   void _updateSyncState() {
@@ -125,11 +150,12 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
   }
 
   Future<void> syncPending() async {
+    if (!ref.mounted) return;
     if (!_canCloudSync) {
       _updateSyncState();
       return;
     }
-    if (!state.isOnline || LocalDbService.getBox<SyncQueueItem>('sync_queue').isEmpty) return;
+    if (!state.isOnline || state.pendingWritesCount == 0) return;
     if (_running) {
       _needsAnotherPass = true;
       return;
@@ -145,10 +171,7 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
 
         final tenantId=ref.read(tenantProvider).value?.id;
         if(tenantId==null || !_canCloudSync)return;
-        final owned = box.values.where((item){
-          final owner=item.data['tenantId'] ?? item.data['_queueTenant'];
-          return owner==tenantId || (owner==null && item.collectionPath=='tenants/$tenantId');
-        }).toList()
+        final owned = box.values.where((item)=>belongsToShop(item,tenantId)).toList()
           ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
         // The protected clock endpoint is independent of the invoice backup.
@@ -180,7 +203,11 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
             return; // Retry this operation before sending dependent edits to backup.
           }
         }
-        if (!await ref.read(authRestServiceProvider.notifier).ensureSession()) return;
+        if (!await ref.read(authRestServiceProvider.notifier).ensureSession()) {
+          if(ref.mounted) state = state.copyWith(syncState: SyncState.error);
+          return;
+        }
+        if (!ref.mounted || ref.read(tenantProvider).value?.id != tenantId) return;
         final backupService=ref.read(firestoreRestServiceProvider);
         for (final item in items) {
           if(!_canCloudSync || ref.read(tenantProvider).value?.id!=tenantId)return;
@@ -216,13 +243,15 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
         }
       } while (_needsAnotherPass && state.isOnline);
 
-      _updateSyncState();
+      if (ref.mounted) _updateSyncState();
+    } catch (_) {
+      if (ref.mounted) state = state.copyWith(syncState: SyncState.error);
     } finally {
       _running = false;
       _retry?.cancel();
       if (ref.mounted &&
           _canCloudSync &&
-          LocalDbService.getBox<SyncQueueItem>('sync_queue').isNotEmpty) {
+          _count(ref.read(tenantProvider).value?.id) > 0) {
         _retry = Timer(const Duration(seconds: 15), syncPending);
       }
     }

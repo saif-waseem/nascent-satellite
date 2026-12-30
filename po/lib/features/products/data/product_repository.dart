@@ -241,10 +241,7 @@ class ProductRepository {
     _notifyStockChanged();
 
     if (LocalDbService.storesOnlyLocally(tenantId)) return;
-    await _ref.read(syncStatusProvider.notifier).syncPending().timeout(
-      const Duration(seconds: 8),
-      onTimeout: () {},
-    );
+    unawaited(_ref.read(syncStatusProvider.notifier).syncPending());
   }
 
   Future<void> _queueCatalog(String tenant,String id,ProductModel? before,ProductModel? after,{Map<String,dynamic>? undoExpected}) async {
@@ -286,10 +283,7 @@ class ProductRepository {
     _notifyStockChanged();
 
     if (LocalDbService.storesOnlyLocally(tenantId)) return;
-    await _ref.read(syncStatusProvider.notifier).syncPending().timeout(
-      const Duration(seconds: 8),
-      onTimeout: () {},
-    );
+    unawaited(_ref.read(syncStatusProvider.notifier).syncPending());
   }
 
   Future<ProductModel?> getProductByBarcode(String tenantId, String barcode) async {
@@ -338,7 +332,7 @@ class ProductRepository {
     await saveProduct(tenantId,updatedProduct.copyWith(id:productId));
   }
 
-  Future<void> updateStock(String tenantId, String productId, int adjustment, {bool invoiceMovement=false,String? color, String? size, String? warehouseName, double? priceOverride}) async {
+  Future<void> updateStock(String tenantId, String productId, int adjustment, {bool invoiceMovement=false, bool backupWithInvoice=false,String? color, String? size, String? warehouseName, double? priceOverride}) async {
     final product = _box.get(productId);
     if (product == null || product.tenantId != tenantId) return;
 
@@ -484,24 +478,17 @@ class ProductRepository {
       await _queueCatalog(tenantId,productId,product,updatedProduct);
       await _box.put(productId,updatedProduct);
       _notifyStockChanged();
-      await _ref.read(syncStatusProvider.notifier).syncPending().timeout(
-        const Duration(seconds: 8),
-        onTimeout: () {},
-      );
+      unawaited(_ref.read(syncStatusProvider.notifier).syncPending());
       return;
     }
     await _box.put(productId, updatedProduct);
     _notifyStockChanged();
-    if (LocalDbService.storesOnlyLocally(tenantId)) return;
-    try {
-      await _restService.setDocument('products/$productId', updatedProduct.toJson(), isUpdate: true);
-    } catch (e) {
-      await LocalDbService.addToSyncQueue(
-        collectionPath: 'products/$productId', 
-        data: updatedProduct.toJson(), 
-        action: SyncAction.update
-      );
-    }
+    if (backupWithInvoice || LocalDbService.storesOnlyLocally(tenantId)) return;
+    await LocalDbService.addToSyncQueue(
+      collectionPath: 'products/$productId',
+      data: updatedProduct.toJson(),
+      action: SyncAction.update,
+    );
   }
 
   Future<void> returnStock(String tenantId, String productId, int quantity, {String? color, String? size, String? warehouseName}) async {

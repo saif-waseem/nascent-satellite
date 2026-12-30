@@ -201,7 +201,7 @@ class SalesRepository {
         await productRepo.updateStock(
           tenantId, 
           item.productId, 
-          -item.quantity.toInt(), invoiceMovement:true, // Negative for sale
+          -item.quantity.toInt(), invoiceMovement:true, backupWithInvoice:true, // Backup follows the invoice in the queue.
           color: item.variantColor,
           size: item.variantSize,
           warehouseName: item.warehouseName ?? 'المخزن الرئيسي',

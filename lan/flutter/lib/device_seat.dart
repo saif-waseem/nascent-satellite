@@ -1,3 +1,4 @@
+import 'package:gd_health/device_versions.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -297,5 +298,6 @@ class DeviceSeat {
       key: 'seat/$module/$tenant',
       value: jsonEncode(decision),
     );
+    VersionService.heartbeat(module,tenant,device:device);
   }
 }

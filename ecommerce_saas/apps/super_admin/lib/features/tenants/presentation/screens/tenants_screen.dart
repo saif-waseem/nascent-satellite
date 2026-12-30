@@ -1,3 +1,4 @@
+import 'versions_screen.dart';
 import 'health_bell.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
@@ -35,6 +36,11 @@ class TenantsScreen extends HookConsumerWidget {
       appBar: AppBar(
         title: Text(AppStrings.get('tenants', lang.value)),
         actions: [
+          IconButton(tooltip:'تحديثات الأجهزة', icon:const Icon(Icons.system_update_alt),
+            onPressed:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>VersionsScreen(
+              shops:{for(final shop in ref.read(allTenantsProvider).value??<TenantModel>[])shop.id:shop.name},
+            )),),
+          ),
           const HealthBell(),
           IconButton(
             icon: const Icon(Icons.language),

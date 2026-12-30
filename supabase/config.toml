@@ -15,3 +15,7 @@ verify_jwt = false
 [functions.cars-sync]
 # Device secret checked against a registered cars seat in the private RPC.
 verify_jwt = false
+
+[functions.device-versions]
+# Verified Firebase owner/admin or active licensed device.
+verify_jwt = false

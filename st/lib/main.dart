@@ -1,3 +1,4 @@
+import 'package:gd_health/device_versions.dart';
 import 'dart:async';
 import 'package:gd_health/order_alerts.dart';
 import 'package:gd_health/gd_health.dart';
@@ -124,11 +125,20 @@ class StoreAdminApp extends ConsumerStatefulWidget {
 
 class _StoreAdminAppState extends ConsumerState<StoreAdminApp> with WidgetsBindingObserver {
   StreamSubscription<User?>? _auth;
+  Timer? _versionTimer;
+  void _reportVersion(){
+    final tenant=ref.read(tenantProvider).asData?.value;
+    final user=FirebaseAuth.instance.currentUser;
+    if(tenant!=null && tenant.isActive && user!=null){
+      VersionService.heartbeat('admin',tenant.id,token:()=>user.getIdToken());
+    }
+  }
   
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _versionTimer=Timer.periodic(const Duration(minutes:2),(_)=>_reportVersion());
     _auth=FirebaseAuth.instance.authStateChanges().listen((user){
       if(mounted) _refreshOrders(user);
     });
@@ -137,6 +147,7 @@ class _StoreAdminAppState extends ConsumerState<StoreAdminApp> with WidgetsBindi
   void _refreshOrders(User? user) {
     final tenant=ref.read(tenantProvider).asData?.value;
     if(user==null){unawaited(OrderAlerts.watch(''));return;}
+    _reportVersion();
     if(tenant!=null)unawaited(OrderAlerts.watch(tenant.isActive?tenant.id:'',null,true));
   }
 
@@ -148,6 +159,7 @@ class _StoreAdminAppState extends ConsumerState<StoreAdminApp> with WidgetsBindi
   @override
   void dispose(){
     WidgetsBinding.instance.removeObserver(this);
+    _versionTimer?.cancel();
     _auth?.cancel();
     super.dispose();
   }
@@ -162,6 +174,7 @@ class _StoreAdminAppState extends ConsumerState<StoreAdminApp> with WidgetsBindi
     // Listen for tenant changes to initialize notifications
     ref.listen<AsyncValue<TenantModel?>>(tenantProvider, (prev, next) {
       next.whenData((tenant) {
+        _reportVersion();
         OrderAlerts.watch(tenant!=null && tenant.isActive?tenant.id:'');
         if (tenant != null && (prev?.value == null || prev?.value?.id != tenant.id)) {
            final notifService = ref.read(notificationServiceProvider);

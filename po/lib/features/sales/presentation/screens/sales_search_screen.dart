@@ -273,15 +273,7 @@ class _SalesInvoiceDetailView extends HookConsumerWidget {
 
       try {
         final tenantId = ref.read(tenantIdProvider);
-        final returnedItem = SalesItem(
-          productId: item.productId,
-          productName: item.productName,
-          quantity: returnQty,
-          unitPrice: item.unitPrice,
-          category: item.category,
-          variantColor: item.variantColor,
-          variantSize: item.variantSize,
-        );
+        final returnedItem = returnedLine(item, returnQty);
 
         await ref
             .read(salesRepositoryProvider)

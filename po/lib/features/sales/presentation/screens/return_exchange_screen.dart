@@ -7,7 +7,6 @@ import 'package:shared_models/shared_models.dart' as sm;
 import '../../data/sales_repository.dart';
 import '../../../../core/providers/tenant_provider.dart';
 import '../../../products/data/product_repository.dart';
-import '../../../products/presentation/providers/product_providers.dart';
 import '../../../../core/widgets/barcode_scanner_dialog.dart';
 import '../widgets/variant_picker_dialog.dart';
 
@@ -95,16 +94,7 @@ class ReturnExchangeScreen extends HookConsumerWidget {
       for (final entry in returnQuantities.value.entries) {
         if (entry.value > 0) {
           final original = searchedInvoice.value!.items[entry.key];
-          returnedItemsList.add(sm.SalesItem(
-            productId: original.productId,
-            productName: original.productName,
-            quantity: entry.value,
-            unitPrice: original.unitPrice,
-            category: original.category,
-            variantColor: original.variantColor,
-            variantSize: original.variantSize,
-            discount: original.discount,
-          ));
+          returnedItemsList.add(returnedLine(original, entry.value));
         }
       }
 
@@ -221,7 +211,8 @@ class ReturnExchangeScreen extends HookConsumerWidget {
                         for (final retItem in ret.items) {
                           if (retItem.productId == item.productId && 
                               retItem.variantColor == item.variantColor && 
-                              retItem.variantSize == item.variantSize) {
+                              retItem.variantSize == item.variantSize &&
+                              saleWarehouse(retItem) == saleWarehouse(item)) {
                             alreadyReturnedQty += retItem.quantity.toInt();
                           }
                         }

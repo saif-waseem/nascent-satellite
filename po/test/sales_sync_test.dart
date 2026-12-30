@@ -128,6 +128,83 @@ void main() {
     expect(Hive.box<SyncQueueItem>('sync_queue').isEmpty,isTrue);
   });
 
+  test('exchange posts only one price difference and never reuses sale discounts or points', () async {
+    final container = ProviderContainer(overrides: [
+      firestoreRestServiceProvider.overrideWithValue(MockFirestoreRestService()),
+      tenantIdProvider.overrideWith(() => MockTenantIdNotifier()),
+    ]);
+    addTearDown(container.dispose);
+    final repo = container.read(salesRepositoryProvider);
+    const shop='tenant_1';
+    final sales=Hive.box<SalesInvoiceModel>('sales');
+    final customers=Hive.box<CustomerModel>('customers');
+    const item=SalesItem(productId:'p',productName:'sample',quantity:1,unitPrice:100);
+    final sale=SalesInvoiceModel(id:'sale',tenantId:shop,customerId:'c',sessionName:'shift',receiptNumber:'R1',date:DateTime.now(),items:const [item],totalAmount:100,paidAmount:100,status:SalesInvoiceStatus.finalized);
+    await customers.put('c',CustomerModel(id:'c',tenantId:shop,name:'buyer',phoneNumber:'',createdAt:DateTime(2026),balance:10));
+    const replacement=SalesItem(productId:'q',productName:'new',quantity:1,unitPrice:150);
+    await repo.processReturnAndExchange(tenantId:shop,originalInvoice:sale.copyWith(discountAmount:4,pointsRedeemed:2),
+      returnedItems:const [item],exchangeItems:const [replacement],totalReturnAmount:100,totalExchangeAmount:150);
+    expect(customers.get('c')!.balance,60);
+    expect(sales.length,2);
+    expect(sales.values.every((i)=>i.discountAmount==0 && i.pointsRedeemed==0),isTrue);
+  });
+
+  test('zero price returns are recorded, and the same unit cannot be returned twice', () async {
+    final container = ProviderContainer(overrides: [
+      firestoreRestServiceProvider.overrideWithValue(MockFirestoreRestService()),
+      tenantIdProvider.overrideWith(() => MockTenantIdNotifier()),
+    ]);
+    addTearDown(container.dispose);
+    final repo = container.read(salesRepositoryProvider);
+    const shop='tenant_1';
+    final sales=Hive.box<SalesInvoiceModel>('sales');
+    final customers=Hive.box<CustomerModel>('customers');
+    const item=SalesItem(productId:'p',productName:'sample',quantity:1,unitPrice:100);
+    final sale=SalesInvoiceModel(id:'sale',tenantId:shop,customerId:'c',sessionName:'shift',receiptNumber:'R1',date:DateTime.now(),items:const [item],totalAmount:100,paidAmount:100,status:SalesInvoiceStatus.finalized);
+    const free=SalesItem(productId:'p',productName:'gift',quantity:1,unitPrice:0,warehouseName:'B');
+    final source=sale.copyWith(items:const [free],totalAmount:0,paidAmount:0);
+    Future<void> refund(SalesItem unit)=>repo.processReturnAndExchange(tenantId:shop,originalInvoice:source,
+      returnedItems:[unit],exchangeItems:const [],totalReturnAmount:0,totalExchangeAmount:0);
+    await expectLater(refund(item),throwsStateError);
+    final first=refund(free);
+    await expectLater(refund(free),throwsStateError);
+    await first;
+    await expectLater(refund(free),throwsStateError);
+    expect(sales.values.single.items.single.warehouseName,'B');
+    expect(sales.values.single.totalAmount,0);
+    expect(customers.isEmpty,isTrue);
+  });
+
+  test('return from warehouse B credits only B and only the unspent exchange amount', () async {
+    final container = ProviderContainer(overrides: [
+      firestoreRestServiceProvider.overrideWithValue(MockFirestoreRestService()),
+      tenantIdProvider.overrideWith(() => MockTenantIdNotifier()),
+    ]);
+    addTearDown(container.dispose);
+    final repo = container.read(salesRepositoryProvider);
+    const shop='tenant_1';
+    final sales=Hive.box<SalesInvoiceModel>('sales');
+    final customers=Hive.box<CustomerModel>('customers');
+    const item=SalesItem(productId:'p',productName:'sample',quantity:1,unitPrice:100);
+    final sale=SalesInvoiceModel(id:'sale',tenantId:shop,customerId:'c',sessionName:'shift',receiptNumber:'R1',date:DateTime.now(),items:const [item],totalAmount:100,paidAmount:100,status:SalesInvoiceStatus.finalized);
+    await customers.put('c',CustomerModel(id:'c',tenantId:shop,name:'buyer',phoneNumber:'',createdAt:DateTime(2026),balance:40));
+    final products=Hive.box<ProductModel>('products');
+    await products.put('p',const ProductModel(id:'p',tenantId:shop,name:'sample',category:'c',description:'',price:100,stockQuantity:7,
+        variants:[ProductVariant(color:'Blue',size:'S',stock:7,storageLocations:[
+          ProductStorageLocation(warehouseName:'A',quantity:4),
+          ProductStorageLocation(warehouseName:'B',quantity:3),
+        ])]));
+    const bought=SalesItem(productId:'p',productName:'sample',quantity:2,unitPrice:100,
+        warehouseName:'B',variantColor:'Blue',variantSize:'S',shelf:'2',batchNumber:'lot');
+    final line=returnedLine(bought,item.quantity);
+    const replacement=SalesItem(productId:'q',productName:'new',quantity:1,unitPrice:70);
+    await repo.processReturnAndExchange(tenantId:shop,originalInvoice:sale.copyWith(items:const [bought],totalAmount:200,paidAmount:200),
+      returnedItems:[line],exchangeItems:const [replacement],totalReturnAmount:100,totalExchangeAmount:70);
+    expect(customers.get('c')!.balance,10);
+    expect(sales.values.singleWhere((i)=>i.isReturned).items.single.batchNumber,'lot');
+    expect(products.get('p')!.variants.single.storageLocations.map((l)=>l.quantity),[4,4]);
+  });
+
   testWidgets('staff and role survive a repeatable tier transfer', (tester) async {
     late WidgetRef scope;
     await tester.pumpWidget(ProviderScope(child: Consumer(builder: (_, ref, child) {

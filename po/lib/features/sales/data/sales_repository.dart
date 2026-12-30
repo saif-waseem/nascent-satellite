@@ -1,3 +1,4 @@
+import 'package:uuid/uuid.dart';
 import '../../../core/services/previous_ledger.dart';
 import '../../../core/services/cashier_stock_service.dart';
 import 'package:flutter/foundation.dart';
@@ -32,7 +33,19 @@ SalesInvoiceModel? findReceipt(Iterable<SalesInvoiceModel> sales, String tenant,
 
 final salesRepositoryProvider = Provider((ref) => SalesRepository(ref));
 
+SalesItem returnedLine(SalesItem item, int quantity) => SalesItem(
+  productId: item.productId, productName: item.productName,
+  quantity: quantity, unitPrice: item.unitPrice, category: item.category,
+  variantColor: item.variantColor, variantSize: item.variantSize,
+  warehouseName: item.warehouseName, shelf: item.shelf, box: item.box,
+  batchNumber: item.batchNumber, expiryDate: item.expiryDate,
+  discount: item.quantity > 0 ? item.discount * quantity / item.quantity : 0,
+);
+
+String saleWarehouse(SalesItem item) => item.warehouseName ?? 'المخزن الرئيسي';
+
 class SalesRepository {
+  static final _returning = <(String, String)>{};
   final Ref _ref;
   FirestoreRestService get _restService => _ref.read(firestoreRestServiceProvider);
 
@@ -243,7 +256,7 @@ class SalesRepository {
         final netPointsChange = pointsAwarded - invoice.pointsRedeemed;
 
         await _customerBox.put(invoice.customerId!, customer.copyWith(
-          loyaltyPoints: (customer.loyaltyPoints ?? 0) + netPointsChange.toInt(),
+          loyaltyPoints: customer.loyaltyPoints + netPointsChange.toInt(),
           balance: (customer.balance) + debt,
         ));
       }
@@ -251,6 +264,29 @@ class SalesRepository {
   }
 
   Future<void> processReturnAndExchange({
+    required String tenantId,
+    required SalesInvoiceModel originalInvoice,
+    required List<SalesItem> returnedItems,
+    required List<SalesItem> exchangeItems,
+    required double totalReturnAmount,
+    required double totalExchangeAmount,
+    String? staffName, String? staffId,
+  }) async {
+    final key = (tenantId, normalizeReceipt(saleReference(originalInvoice)));
+    if (!_returning.add(key)) throw StateError('إرجاع الفاتورة قيد التنفيذ');
+    try {
+      await _postReturn(
+        tenantId: tenantId, originalInvoice: originalInvoice,
+        returnedItems: List.unmodifiable(returnedItems), exchangeItems: List.unmodifiable(exchangeItems),
+        totalReturnAmount: totalReturnAmount, totalExchangeAmount: totalExchangeAmount,
+        staffName: staffName, staffId: staffId,
+      );
+    } finally {
+      _returning.remove(key);
+    }
+  }
+
+  Future<void> _postReturn({
     required String tenantId,
     required SalesInvoiceModel originalInvoice,
     required List<SalesItem> returnedItems,
@@ -267,33 +303,51 @@ class SalesRepository {
 
     _checkSaleScope(tenantId, originalInvoice, [...returnedItems, ...exchangeItems]);
     // Validate the whole return before recording any local or cloud movement.
+    if (!totalReturnAmount.isFinite || totalReturnAmount < 0 ||
+        !totalExchangeAmount.isFinite || totalExchangeAmount < 0 ||
+        (returnedItems.isEmpty && totalReturnAmount != 0) ||
+        (exchangeItems.isEmpty && totalExchangeAmount != 0) ||
+        (returnedItems.isEmpty && exchangeItems.isEmpty) ||
+        exchangeItems.any((i) => i.quantity <= 0)) {
+      throw StateError('تحقق من كميات ومبالغ الإرجاع والاستبدال');
+    }
+    // Keep the aggregate cap for legacy returns with no warehouse field.
     final remaining = <(String, String?, String?), int>{};
+    final byWarehouse = <(String, String?, String?, String), int>{};
+    (String, String?, String?, String) location(SalesItem i) =>
+        (i.productId, i.variantColor, i.variantSize, saleWarehouse(i));
     for (final item in originalInvoice.items) {
       final key = (item.productId, item.variantColor, item.variantSize);
+      byWarehouse.update(location(item), (n) => n + item.quantity, ifAbsent: () => item.quantity);
       remaining.update(key, (n) => n + item.quantity, ifAbsent: () => item.quantity);
     }
     for (final prior in getPreviousReturnsForInvoice(tenantId, saleReference(originalInvoice))) {
       for (final item in prior.items) {
         final key = (item.productId, item.variantColor, item.variantSize);
+        final place = location(item);
+        byWarehouse[place] = (byWarehouse[place] ?? 0) - item.quantity;
         remaining[key] = (remaining[key] ?? 0) - item.quantity;
       }
     }
     for (final item in returnedItems) {
       final key = (item.productId, item.variantColor, item.variantSize);
       final available = remaining[key] ?? 0;
-      if (item.quantity <= 0 || item.quantity > available) {
+      final place = location(item);
+      final local = byWarehouse[place] ?? 0;
+      if (item.quantity <= 0 || item.quantity > available || item.quantity > local) {
         throw StateError('كمية الإرجاع غير صالحة للصنف ${item.productName}');
       }
+      byWarehouse[place] = local - item.quantity;
       remaining[key] = available - item.quantity;
     }
 
     // 1. Create a "Return Invoice" record for financial reports
-    if (totalReturnAmount > 0) {
+    if (returnedItems.isNotEmpty) {
       final returnInvoice = originalInvoice.copyWith(
         addedBy: staffName ?? 'غير مسجل', addedById: staffId ?? '',
-        id: 'RET-${DateTime.now().millisecondsSinceEpoch}',
+        id: 'RET-${const Uuid().v4()}',
         receiptNumber: 'RET-${saleReference(originalInvoice)}',
-        items: returnedItems,
+        items: returnedItems, discountAmount: 0, pointsRedeemed: 0,
         totalAmount: totalReturnAmount,
         paidAmount: totalReturnAmount, // Considered as "paid back" or credited
         date: DateTime.now(),
@@ -328,9 +382,9 @@ class SalesRepository {
     // 3. Process Exchange (as a new sale)
     if (exchangeItems.isNotEmpty) {
       final exchangeInvoice = originalInvoice.copyWith(
-        id: 'EX-${DateTime.now().millisecondsSinceEpoch}',
+        id: 'EX-${const Uuid().v4()}',
         receiptNumber: 'EX-${saleReference(originalInvoice)}',
-        items: exchangeItems,
+        items: exchangeItems, discountAmount: 0, pointsRedeemed: 0,
         totalAmount: totalExchangeAmount,
         paidAmount: totalReturnAmount.clamp(0, totalExchangeAmount),
         date: DateTime.now(),
@@ -342,9 +396,9 @@ class SalesRepository {
       await saveInvoice(tenantId, exchangeInvoice);
     }
 
-    // 4. Update Customer balance
+    // saveInvoice already posted any positive debt. Only excess credit remains.
     final netDiff = totalExchangeAmount - totalReturnAmount;
-    if (originalInvoice.customerId != null && netDiff != 0) {
+    if (originalInvoice.customerId != null && netDiff < 0) {
       final customer = _customerBox.get(originalInvoice.customerId);
       if (customer != null && customer.tenantId == tenantId) {
         final updatedCustomer = customer.copyWith(balance: customer.balance + netDiff);

@@ -1,97 +1,109 @@
-import 'package:image_picker/image_picker.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:path/path.dart' as p;
-import 'package:uuid/uuid.dart';
-import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, debugPrint, TargetPlatform;
-import 'dart:io' as io;
-import 'dart:typed_data';
-import 'package:http/http.dart' as http;
 import 'dart:convert';
-
-class MediaService {
-  final ImagePicker _picker = ImagePicker();
-
-  /// Picks an image from the gallery
-  Future<XFile?> pickImage() async {
-    return await _picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 1024,
-      maxHeight: 1024,
-      imageQuality: 85,
-    );
-  }
-
-  /// Saves an XFile to local app storage and returns the local path
-  Future<String?> saveToLocal(XFile image, String tenantId) async {
-    if (kIsWeb) {
-      return image.path; 
-    }
-    try {
-      final appDir = await getApplicationDocumentsDirectory();
-      final mediaDir = io.Directory(p.join(appDir.path, 'tenants', tenantId, 'media'));
-      if (!await mediaDir.exists()) {
-        await mediaDir.create(recursive: true);
-      }
-
-      final fileName = '${const Uuid().v4()}${p.extension(image.path).isEmpty ? ".jpg" : p.extension(image.path)}';
-      final localPath = p.join(mediaDir.path, fileName);
-      
-      await io.File(image.path).copy(localPath);
-      return localPath;
-    } catch (e) {
-      debugPrint('Local Save Error: $e');
-      return null;
-    }
-  }
-
-  /// Uploads a file to Firebase Storage via REST API (Standardized for Windows stability)
-  Future<String?> uploadFile(dynamic fileSource, String tenantId, String folder) async {
-    try {
-      final String filePath = fileSource is XFile ? fileSource.path : (fileSource is io.File ? fileSource.path : fileSource.toString());
-      final String fileName = '${const Uuid().v4()}${p.extension(filePath)}';
-      final String fullPath = 'tenants/$tenantId/$folder/$fileName';
-      
-      final Uint8List bytes = fileSource is XFile ? await fileSource.readAsBytes() : await (fileSource as io.File).readAsBytes();
-      
-      // REST Upload Configuration
-      const bucket = 'my-store-b0723.firebasestorage.app';
-      final uploadUrl = Uri.parse('https://firebasestorage.googleapis.com/v0/b/$bucket/o?name=${Uri.encodeComponent(fullPath)}');
-
-      final response = await http.post(
-        uploadUrl,
-        headers: {
-          'Content-Type': 'image/jpeg',
-        },
-        body: bytes,
-      );
-
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body);
-        final name = decoded['name'] as String;
-        // Construct public download URL
-        return 'https://firebasestorage.googleapis.com/v0/b/$bucket/o/${Uri.encodeComponent(name)}?alt=media';
-      } else {
-        debugPrint('REST Storage Upload Failed: ${response.body}');
-        return null;
-      }
-    } catch (e) {
-      debugPrint('Media Service Error: $e');
-      return null;
-    }
-  }
-
-  /// Checks if a path is local or a network URL
-  bool isLocalPath(String path) {
-    return !path.startsWith('http') && !path.startsWith('https');
-  }
-
-  /// Direct pick and upload
-  Future<String?> pickAndUploadImage(String tenantId, String folder) async {
-    final XFile? image = await pickImage();
-    if (image == null) return null;
-    return await uploadFile(image, tenantId, folder);
-  }
-}
+import 'dart:io';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_models/shared_models.dart';
+import 'package:uuid/uuid.dart';
+import 'local_db_service.dart';
 
 final mediaServiceProvider = Provider((ref) => MediaService());
+
+class MediaService {
+  static const _max = 6 * 1024 * 1024;
+  Future<XFile?> pickImage() => ImagePicker().pickImage(
+    source: ImageSource.gallery,
+    maxWidth: 1024,
+    maxHeight: 1024,
+    imageQuality: 85,
+  );
+
+  Future<Directory> _store(String shop) async {
+    if (shop.trim().isEmpty ||
+        ['.', '..'].contains(shop) ||
+        shop.contains(RegExp(r'[/\\:]'))) {
+      throw StateError('معرّف المتجر غير صالح');
+    }
+    final docs = await getApplicationDocumentsDirectory();
+    return Directory(p.join(docs.path, 'tenants', shop, 'media'));
+  }
+
+  Future<String> saveToLocal(XFile image, String shop) async {
+    final dir = await _store(shop);
+    await dir.create(recursive: true);
+    final ext = p.extension(image.name).toLowerCase();
+    final path = p.join(
+      dir.path,
+      const Uuid().v4() +
+          (RegExp(r'^\.[a-z0-9]{1,6}$').hasMatch(ext) ? ext : '.jpg'),
+    );
+    await image.saveTo(path);
+    return path;
+  }
+
+  static bool remote(String s) {
+    final uri = Uri.tryParse(s);
+    return uri != null &&
+        (uri.scheme == 'https' || uri.scheme == 'http') &&
+        uri.host.isNotEmpty;
+  }
+
+  Future<String> upload(String path, String tenant, String kind) async {
+    if (LocalDbService.storesOnlyLocally(tenant))
+      throw StateError('الرفع غير متاح لهذه الباقة');
+    final dir = await _store(tenant);
+    final file = File(path);
+    // Never read arbitrary paths from imported rows, a backup or a different shop.
+    if (!p.equals(p.dirname(p.normalize(path)), dir.path) ||
+        !RegExp(r'^[a-f0-9-]{36}\.[a-z0-9]{1,6}$').hasMatch(p.basename(path)) ||
+        await FileSystemEntity.type(path, followLinks: false) !=
+            FileSystemEntityType.file ||
+        !p.equals(
+          p.dirname(await file.resolveSymbolicLinks()),
+          await dir.resolveSymbolicLinks(),
+        )) {
+      throw StateError('أعد اختيار الصورة من جهاز هذا المتجر');
+    }
+    if (await file.length() > _max)
+      throw StateError('حجم الصورة يتجاوز 6 ميغابايت');
+    final device = await const FlutterSecureStorage().read(key: 'seat_key_pos');
+    if (device == null || device.isEmpty)
+      throw StateError('اعتماد الجهاز غير متاح');
+    final bytes = await file.readAsBytes();
+    if (LocalDbService.storesOnlyLocally(tenant))
+      throw StateError('تغيّرت الباقة');
+    final endpoint = Uri.parse(
+      '${ProductCatalog.url}/functions/v1/pos-media',
+    ).replace(queryParameters: {'tenant': tenant, 'kind': kind});
+    final request = http.Request('POST', endpoint)
+      ..followRedirects = false
+      ..headers.addAll({
+        'apikey': ProductCatalog.key,
+        'x-pos-device': device,
+        'Content-Type': 'application/octet-stream',
+      })
+      ..bodyBytes = bytes;
+    final client = http.Client();
+    try {
+      final response = await client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 35));
+      if (response.statusCode != 200)
+        throw StateError('تعذر رفع الصورة (${response.statusCode})');
+      final url = jsonDecode(response.body)['url'];
+      if (url is! String ||
+          !url.startsWith(
+            '${ProductCatalog.url}/storage/v1/object/public/product-media/pos-v1/',
+          ) ||
+          !url.contains('/$kind/'))
+        throw StateError('تعذر تأكيد رابط الصورة');
+      return url;
+    } finally {
+      client.close();
+    }
+  }
+}

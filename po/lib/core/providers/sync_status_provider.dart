@@ -1,3 +1,5 @@
+import '../services/media_service.dart';
+import '../services/media_sync_service.dart';
 import '../services/cashier_stock_service.dart';
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -185,6 +187,9 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
           }
           if(!ref.mounted || !_canCloudSync || ref.read(tenantProvider).value?.id!=tenantId || items.isEmpty)return;
         }
+        final waitingPhotos = <String>{};
+        final deferred = <SyncQueueItem>{};
+        final media = MediaSync(ref.read(mediaServiceProvider));
         for(final item in items) {
           if(!_canCloudSync || ref.read(tenantProvider).value?.id!=tenantId)return;
           if(item.data['_primaryDone']==true)continue;
@@ -193,7 +198,22 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
           if(!isCatalog && !(movements is List && item.collectionPath.startsWith('sales_invoices/')))continue;
           try{
             final service=ref.read(cashierStockProvider);
-            if(isCatalog){await service.writeProduct(item.id,item.data);}
+            if(isCatalog){
+              if (waitingPhotos.contains(item.id)) {
+                deferred.add(item);
+                continue;
+              }
+              try {
+                await media.prepare(item,tenantId);
+              } catch (_) {
+                // Only this product waits. Other items must still reach Supabase.
+                waitingPhotos.add(item.id);
+                deferred.add(item);
+                continue;
+              }
+              if(!ref.mounted || !_canCloudSync || ref.read(tenantProvider).value?.id!=tenantId)return;
+              await service.writeProduct(item.id,item.data);
+            }
             else{await service.submit(item.data['tenantId'] as String,movements as List);}
             item.data['_primaryDone']=true;
             await item.save();
@@ -212,6 +232,12 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
         for (final item in items) {
           if(!_canCloudSync || ref.read(tenantProvider).value?.id!=tenantId)return;
           try {
+            if (deferred.contains(item) ||
+                (item.collectionPath.startsWith('products/') && waitingPhotos.contains(item.id))) continue;
+            if(item.collectionPath.startsWith('products/') && item.data['images'] is List){
+              await media.prepare(item,tenantId);
+              if(!ref.mounted || !_canCloudSync || ref.read(tenantProvider).value?.id!=tenantId)return;
+            }
             if(item.collectionPath.startsWith('catalog/')){
               final snapshot=item.data['backup'];
               if(snapshot==null){await backupService.deleteDocument('products/${item.id}');}
@@ -240,6 +266,10 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
             state = state.copyWith(syncState: SyncState.error);
             return; // Stop sync on first error to preserve order
           }
+        }
+        if (deferred.isNotEmpty && !_needsAnotherPass) {
+          if (ref.mounted) state=state.copyWith(syncState:SyncState.error);
+          return;
         }
       } while (_needsAnotherPass && state.isOnline);
 

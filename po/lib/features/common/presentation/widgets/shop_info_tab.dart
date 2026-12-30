@@ -6,7 +6,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_models/shared_models.dart';
 import '../../../../core/providers/tenant_provider.dart';
 import '../../../../core/providers/tenant_repository.dart';
-import '../../../../core/services/media_sync_service.dart';
 import '../../../../core/services/storage_service.dart';
 
 class ShopInfoTab extends HookConsumerWidget {
@@ -52,8 +51,6 @@ class _ShopInfoForm extends HookConsumerWidget {
           logoUrl: logoController.text.trim().isEmpty ? null : logoController.text.trim(),
         );
         await ref.read(tenantRepositoryProvider).updateTenant(tenant, updatedTenant);
-        // Trigger immediate sync
-        ref.read(mediaSyncProvider.notifier).syncAll();
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('تم حفظ البيانات بنجاح'), backgroundColor: Colors.green),

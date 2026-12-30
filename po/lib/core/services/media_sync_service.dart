@@ -1,148 +1,57 @@
-import 'package:gd_health/gd_health.dart';
-import 'dart:async';
-import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
-import 'dart:io' as io;
-import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:shared_models/shared_models.dart';
+import '../models/sync_queue_item.dart';
+import 'local_db_service.dart';
 import 'media_service.dart';
-import '../../features/products/data/product_repository.dart';
-import '../providers/tenant_provider.dart';
-import '../providers/tenant_repository.dart';
 
-class MediaSyncState {
-  final bool isSyncing;
-  final int totalToSync;
-  final int syncedCount;
-  final String? lastError;
+// Run inside the existing durable queue, including on Windows. No product scan or old snapshot write.
+class MediaSync {
+  final MediaService service;
+  final _uploads = <String, String>{};
+  MediaSync(this.service);
 
-  MediaSyncState({
-    this.isSyncing = false,
-    this.totalToSync = 0,
-    this.syncedCount = 0,
-    this.lastError,
-  });
-
-  MediaSyncState copyWith({
-    bool? isSyncing,
-    int? totalToSync,
-    int? syncedCount,
-    String? lastError,
-  }) {
-    return MediaSyncState(
-      isSyncing: isSyncing ?? this.isSyncing,
-      totalToSync: totalToSync ?? this.totalToSync,
-      syncedCount: syncedCount ?? this.syncedCount,
-      lastError: lastError ?? this.lastError,
-    );
+  Future<void> prepare(SyncQueueItem item, String shop) async {
+    if (item.data['tenantId'] != shop ||
+        LocalDbService.storesOnlyLocally(shop)) {
+      throw StateError('لا يمكن رفع الصور لهذا المتجر');
+    }
+    final data = item.data;
+    final catalog = item.collectionPath.startsWith('catalog/');
+    final documents = <Map>[
+      if (!catalog) data,
+      if (catalog)
+        for (final key in ['patch', 'backup', 'before'])
+          if (data[key] is Map) data[key] as Map,
+    ];
+    final replacements = <String, String>{};
+    for (final doc in documents) {
+      final images = doc['images'];
+      if (images is! List) continue;
+      for (final path in images.whereType<String>()) {
+        if (path.isEmpty || MediaService.remote(path)) continue;
+        final url = _uploads[path] ??= await service.upload(
+          path,
+          shop,
+          'products',
+        );
+        replacements[path] = url;
+      }
+    }
+    if (replacements.isEmpty) return;
+    if (LocalDbService.storesOnlyLocally(shop))
+      throw StateError('تغيّرت الباقة');
+    List<String> resolve(List images) =>
+        images.cast<String>().map((s) => replacements[s] ?? s).toList();
+    for (final doc in documents) {
+      if (doc['images'] is List) doc['images'] = resolve(doc['images']);
+    }
+    final box = LocalDbService.getBox<ProductModel>('products');
+    final latest = box.get(item.id);
+    if (latest != null &&
+        latest.tenantId == shop &&
+        latest.images.any(replacements.containsKey)) {
+      // Keep edits performed during the upload. Never recreate a deleted row.
+      await box.put(item.id, latest.copyWith(images: resolve(latest.images)));
+    }
+    await item.save();
   }
 }
-
-class MediaSyncNotifier extends Notifier<MediaSyncState> {
-  StreamSubscription? _connectivitySub;
-  Timer? _periodicTimer;
-
-  @override
-  MediaSyncState build() {
-    _init();
-    return MediaSyncState();
-  }
-
-  void _init() {
-    if (defaultTargetPlatform != TargetPlatform.windows) {
-      _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
-        if (results.any((r) => r != ConnectivityResult.none)) {
-          syncAll();
-        }
-      });
-    }
-
-    _periodicTimer = Timer.periodic(const Duration(minutes: 15), (_) => syncAll());
-    
-    // Auto-dispose logic via ref.onDispose
-    ref.onDispose(() {
-      _connectivitySub?.cancel();
-      _periodicTimer?.cancel();
-    });
-  }
-
-  Future<void> syncAll() async {
-    // 1. Skip on Web: Web storage handles XFiles directly, no local filesystem background sync needed.
-    if (kIsWeb) return;
-    
-    // 2. Skip on Windows (Native): C++ Desktop plugin threading crashes in background.
-    if (defaultTargetPlatform == TargetPlatform.windows) return;
-    
-    if (state.isSyncing) return;
-
-    final tenantId = ref.read(tenantIdProvider);
-    if (tenantId.isEmpty || ref.read(tenantProvider).value?.isPosCloudAllowed != true) return;
-
-    state = state.copyWith(isSyncing: true, lastError: null, syncedCount: 0, totalToSync: 0);
-
-    try {
-      final repo = ref.read(productRepositoryProvider);
-      final mediaService = ref.read(mediaServiceProvider);
-      
-      final products = await repo.getProducts(tenantId);
-      final productsToSync = products.where((p) => p.images.any((img) => mediaService.isLocalPath(img))).toList();
-
-      if (productsToSync.isEmpty) {
-        state = state.copyWith(isSyncing: false);
-        return;
-      }
-
-      state = state.copyWith(totalToSync: productsToSync.length);
-
-      for (var product in productsToSync) {
-        final List<String> newImages = [];
-        bool changed = false;
-
-        for (var img in product.images) {
-          if (mediaService.isLocalPath(img)) {
-            final file = io.File(img);
-            if (await file.exists()) {
-              final url = await mediaService.uploadFile(file, tenantId, 'products');
-              if (url != null) {
-                newImages.add(url);
-                changed = true;
-              } else {
-                newImages.add(img); // Keep local for retry
-              }
-            } else {
-              // File missing, remove reference to avoid repeated errors
-              changed = true;
-            }
-          } else {
-            newImages.add(img);
-          }
-        }
-
-        if (changed) {
-          await repo.saveProduct(tenantId, product.copyWith(images: newImages));
-        }
-        
-        state = state.copyWith(syncedCount: state.syncedCount + 1);
-      }
-
-      // Sync Tenant Logo
-      final tenantRepo = ref.read(tenantRepositoryProvider);
-      final tenant = ref.read(tenantProvider).value;
-      if (tenant != null && tenant.logoUrl != null && mediaService.isLocalPath(tenant.logoUrl!)) {
-        final file = io.File(tenant.logoUrl!);
-        if (await file.exists()) {
-          final url = await mediaService.uploadFile(file, tenantId, 'logos');
-          if (url != null) {
-            await tenantRepo.updateTenant(tenant, tenant.copyWith(logoUrl: url));
-          }
-        }
-      }
-    } catch (e) {
-      Health.record('sync');
-      state = state.copyWith(lastError: e.toString());
-    } finally {
-      state = state.copyWith(isSyncing: false);
-    }
-  }
-}
-
-final mediaSyncProvider = NotifierProvider<MediaSyncNotifier, MediaSyncState>(MediaSyncNotifier.new);

@@ -1,3 +1,5 @@
+import 'package:pos_app/core/services/media_service.dart';
+import 'package:pos_app/core/services/media_sync_service.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -22,6 +24,19 @@ import 'package:pos_app/core/services/cashier_stock_service.dart';
 class _Session extends AuthRestNotifier {
   @override
   Future<bool> ensureSession() async => true;
+}
+
+class _Pictures extends MediaService {
+  int calls=0;
+  bool fail=true;
+  Future<void> Function()? during;
+  @override
+  Future<String> upload(String path,String tenant,String kind) async {
+    calls++;
+    if(fail)throw const SocketException('disconnected');
+    await during?.call();
+    return 'https://example.test/$tenant/$kind/x.jpeg';
+  }
 }
 
 class _Transport extends CashierStockService {
@@ -186,6 +201,83 @@ void main() {
     },
   );
 
+  test('offline photo survives restart, keeps later edits and only sends the remote URL',() async {
+    final media=_Pictures();
+    final photos=MediaSync(media);
+    const image='/local/owned.jpg';
+    await repo.saveProduct(shop.id,original.copyWith(images:const [image]));
+    await expectLater(photos.prepare(jobs.values.single,shop.id),throwsA(isA<SocketException>()));
+    await jobs.close();
+    jobs=await Hive.openBox<SyncQueueItem>('sync_queue');
+    expect(jobs.values.single.data['patch']['images'],[image]);
+    media.fail=false;
+    media.during=()async{await products.put('local',products.get('local')!.copyWith(price:31));};
+    await photos.prepare(jobs.values.single,shop.id);
+    await jobs.close();
+    jobs=await Hive.openBox<SyncQueueItem>('sync_queue');
+    const result='https://example.test/sample/products/x.jpeg';
+    expect(jobs.values.single.data['patch']['images'],[result]);
+    expect(jobs.values.single.data['backup']['images'],[result]);
+    expect(products.get('local')!.price,31);
+    expect(products.get('local')!.images,[result]);
+    await photos.prepare(jobs.values.single,shop.id);
+    expect(media.calls,2);
+  });
+  test('wrong shop and downgraded seat cannot send media',() async {
+    final media=_Pictures();
+    final photos=MediaSync(media);
+    await repo.saveProduct(shop.id,original.copyWith(images:const ['/local/p.jpg']));
+    await expectLater(photos.prepare(jobs.values.single,'elsewhere'),throwsStateError);
+    for(final tier in ['A','B','C_MONTHLY']){
+      await Hive.box<TenantModel>('tenants').put(shop.id,shop.copyWith(posTier:tier));
+      await expectLater(photos.prepare(jobs.values.single,shop.id),throwsStateError);
+    }
+    expect(media.calls,0);
+  });
+
+  test('a new product is independent of its pending photo',() async {
+    await repo.saveProduct(shop.id,original.copyWith(id:'other',images:const ['/local/photo.jpg']));
+    expect(jobs.length,2);
+    final first=jobs.values.first,second=jobs.values.last;
+    expect(first.data['action'],'create');
+    expect(first.data['patch']['images'],isEmpty);
+    expect(first.data['backup']['images'],isEmpty);
+    expect(second.data['action'],'patch');
+    expect(second.data['patch']['images'],['/local/photo.jpg']);
+    expect(first.data['operation'],isNot(second.data['operation']));
+    expect(products.get('other')!.images,['/local/photo.jpg']);
+  });
+  test('actual worker sends both products while one photo is offline and retries only that photo patch',() async {
+    final primary=_Transport()..offline=false;
+    final backup=_Backup()..ack.complete();
+    final pictures=_Pictures();
+    await repo.saveProduct(shop.id,original.copyWith(id:'photo',images:const ['/local/photo.jpg']));
+    await repo.saveProduct(shop.id,original.copyWith(id:'second'));
+    final prefs=await SharedPreferences.getInstance();
+    final scope=ProviderContainer(overrides:[
+      sharedPreferencesProvider.overrideWithValue(prefs),
+      tenantProvider.overrideWith((ref)async=>shop),
+      authRestServiceProvider.overrideWith(_Session.new),
+      cashierStockProvider.overrideWithValue(primary),
+      mediaServiceProvider.overrideWithValue(pictures),
+      firestoreRestServiceProvider.overrideWithValue(backup),
+    ]);
+    addTearDown(scope.dispose);
+    await scope.read(tenantProvider.future);
+    scope.read(syncStatusProvider);
+    for(int i=0;i<300 && scope.read(syncStatusProvider).syncState!=SyncState.error;i++){
+      await Future<void>.delayed(const Duration(milliseconds:10));
+    }
+    expect(backup.calls,['products/photo','products/second']);
+    expect(jobs.values.single.data['action'],'patch');
+    expect(primary.sent.length,2);
+    pictures.fail=false;
+    await scope.read(syncStatusProvider.notifier).syncPending();
+    expect(primary.sent.toSet().length,3);
+    expect(primary.sent.length,3);
+    expect(jobs.isEmpty,isTrue);
+    expect(products.get('photo')!.images,['https://example.test/sample/products/x.jpeg']);
+  });
   Future<List<ProductModel>> refresh(
     List<ProductModel> items, {
     Future<void> Function()? during,

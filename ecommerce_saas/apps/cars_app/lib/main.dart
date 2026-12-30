@@ -18,7 +18,7 @@ import 'firebase_options.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-    Health.install('cars',12,online:false);
+    Health.install('cars',13,online:false);
   await LocalDbService.init();
 
   // Initialize Supabase SQL Database (New Architecture)

@@ -25,7 +25,7 @@ final localCacheServiceProvider = Provider((ref) => LocalCacheService());
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-    Health.install('admin',const int.fromEnvironment('GD_BUILD',defaultValue:7),online:true);
+    Health.install('admin',9,online:true);
   runApp(const MaterialApp(home: Scaffold(body: Center(child: CircularProgressIndicator()))));
 
   try {

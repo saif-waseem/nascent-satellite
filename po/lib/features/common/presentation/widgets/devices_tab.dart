@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -27,6 +28,8 @@ class DevicesTab extends HookConsumerWidget {
   }
 
   Widget _buildContent(BuildContext context, WidgetRef ref, PrinterSettings pSettings, AppSettings aSettings) {
+    final windowsLabels = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows &&
+        pSettings.canUseDriverPaper;
     // Local controllers to prevent rebuild flickering during typing
     final widthController = useTextEditingController(text: pSettings.customWidth.toString());
     final heightController = useTextEditingController(text: pSettings.customHeight.toString());
@@ -73,6 +76,7 @@ class DevicesTab extends HookConsumerWidget {
               context,
               ref,
               title: 'طابعة الباركود (Barcode Printer)',
+              driverPaper: windowsLabels && pSettings.useWindowsLabelPaper,
               subtitle: 'تستخدم لطباعة ملصقات الباركود للمواد',
               printerName: pSettings.labelPrinterId,
               onSelect: (name) => ref.read(printerSettingsRepositoryProvider).saveLabelPrinter(name),
@@ -81,6 +85,18 @@ class DevicesTab extends HookConsumerWidget {
             
             const SizedBox(height: 16),
             
+            if (windowsLabels)
+              SwitchListTile(
+                title: const Text('مقاس الملصق من ويندوز'),
+                subtitle: Text(pSettings.useWindowsLabelPaper
+                    ? 'تُقرأ أبعاد الورق والهوامش من تفضيلات الطابعة عند كل طباعة. الأبعاد اليدوية أدناه لا تغيّر الملصق.'
+                    : 'سيُستخدم عرض الملصق وارتفاعه المحفوظان أدناه.'),
+                value: pSettings.useWindowsLabelPaper,
+                onChanged: (enabled) async {
+                  await ref.read(printerSettingsRepositoryProvider).saveWindowsLabelPaper(enabled);
+                  if (context.mounted) ref.invalidate(printerSettingsProvider);
+                },
+              ),
             // --- Barcode Bluetooth Section ---
             _buildBluetoothSection(
               context,
@@ -412,6 +428,7 @@ class DevicesTab extends HookConsumerWidget {
     required String title,
     required String subtitle,
     required String? printerName,
+    bool driverPaper = false,
     required Future<void> Function(String?) onSelect,
     required VoidCallback onAutoDetect,
   }) {
@@ -464,7 +481,14 @@ class DevicesTab extends HookConsumerWidget {
                   ),
                 ),
                 if (printerName != null) ...[
-                  if (!title.contains('الوصلات')) ...[
+                  if (driverPaper)
+                    IconButton(
+                      tooltip: 'اختبار ثلاثة ملصقات بمقاس ويندوز',
+                      icon: const Icon(Icons.view_agenda_outlined),
+                      onPressed: () => showPrintFailure(context,
+                        ref.read(printingServiceProvider).printBlankLabelTest()),
+                    )
+                  else if (!title.contains('الوصلات')) ...[
                     HookBuilder(
                       builder: (context) {
                         final testHeightController = useTextEditingController(text: '30');

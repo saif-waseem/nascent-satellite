@@ -332,20 +332,63 @@ class PrintingService {
     bool showCode = true, double? testHeight,
   }) async {
     if (items.isEmpty) throw const PrinterFailure('اختر منتجاً للطباعة.');
-    final label = BarcodeLabel(settings.customWidth, testHeight ?? settings.customHeight);
-    for (final item in items) {
-      label.validate(item);
-    }
-    final font = await _loadArabicFont();
-    final pdf = pw.Document();
-    for (final item in items) {
-      for (var i = 0; i < item.count; i++) {
-        pdf.addPage(label.page(item, font, showName: showName, showCode: showCode,
-          price: showPrice ? '${_formatPrice(item.price)} $currency' : null));
-      }
-    }
-    final bytes = await pdf.save();
     final printer = settings.labelPrinterId;
+    final font = await _loadArabicFont();
+    Future<Uint8List> render(BarcodeLabel label) async {
+      for (final item in items) {
+        label.validate(item);
+      }
+      final pdf = pw.Document();
+      for (final item in items) {
+        for (var i = 0; i < item.count; i++) {
+          pdf.addPage(label.page(item, font, showName: showName, showCode: showCode,
+            price: showPrice ? '${_formatPrice(item.price)} $currency' : null));
+        }
+      }
+      return pdf.save();
+    }
+
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows &&
+        settings.canUseDriverPaper && settings.useWindowsLabelPaper) {
+      // Build after the driver reports the actual stock and hard margins.
+      // Never append a line feed or a second paper gap between PDF pages.
+      PrinterFailure? problem;
+      Future<Uint8List> layout(PdfPageFormat paper) async {
+        try {
+          return await render(BarcodeLabel.fromPrinter(paper));
+        } catch (error) {
+          // Windows deletes the job without completing the Dart future when
+          // the callback throws. Empty bytes abort before any StartPage.
+          problem = error is PrinterFailure ? error :
+              const PrinterFailure('تعذّر تجهيز الملصق. تحقق من إعدادات الورق.');
+          return Uint8List(0);
+        }
+      }
+
+      try {
+        if (printer == null || printer.isEmpty) {
+          await Printing.layoutPdf(name: 'ملصقات الباركود', onLayout: layout,
+              usePrinterSettings: true, dynamicLayout: true);
+        } else {
+          final selected = (await Printing.listPrinters()).firstWhere(
+            (p) => p.name == printer || p.url == printer,
+            orElse: () => throw const PrinterFailure('طابعة الملصقات المحفوظة غير متاحة.'),
+          );
+          if (!await Printing.directPrintPdf(printer: selected, name: 'ملصقات الباركود',
+              onLayout: layout, usePrinterSettings: true, dynamicLayout: true)) {
+            throw const PrinterFailure('تعذّر إرسال الملصقات للطابعة المختارة.');
+          }
+        }
+      } catch (_) {
+        if (problem != null) throw problem!;
+        rethrow;
+      }
+      if (problem != null) throw problem!;
+      return;
+    }
+
+    final label = BarcodeLabel(settings.customWidth, testHeight ?? settings.customHeight);
+    final bytes = await render(label);
     final zplBluetooth = settings.useBluetoothForLabels && settings.labelProtocol == LabelPrinterProtocol.zpl;
     if (settings.labelProtocol == LabelPrinterProtocol.tspl || zplBluetooth) {
       final commands = _pages(bytes, 203.2).map(zplBluetooth ? zplPage : tsplPage);
@@ -371,7 +414,7 @@ class PrintingService {
       selectedSettings: settings);
   }
 
-  Future<void> printBlankLabelTest({required double heightMm}) async {
+  Future<void> printBlankLabelTest({double? heightMm}) async {
     await _printLabels([for (var i = 1; i <= 3; i++)
       (name: 'اختبار $i', barcode: '12345678', price: 0.0, count: 1)],
       await _repo.getSettings(), testHeight: heightMm);
@@ -579,7 +622,7 @@ class PrintingService {
     final pdf = pw.Document();
 
     if (!isReceipt) {
-      await _printLabels([(name: 'اختبار الطباعة', barcode: 'TEST123456', price: 0.0, count: 1)], settings);
+      await _printLabels([(name: 'اختبار الطباعة', barcode: '12345678', price: 0.0, count: 1)], settings);
       return;
     }
     final format = settings.receiptPreset == ReceiptPreset.custom

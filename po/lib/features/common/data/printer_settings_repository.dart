@@ -38,6 +38,10 @@ class PrinterSettings {
   final ReceiptPreset receiptPreset;
   final LabelPreset labelPreset;
   final LabelPrinterProtocol labelProtocol;
+  final bool useWindowsLabelPaper;
+
+  bool get canUseDriverPaper => !useBluetoothForLabels &&
+      labelProtocol != LabelPrinterProtocol.tspl;
   
   // Custom Dimensions (in mm)
   final double customWidth;
@@ -60,6 +64,7 @@ class PrinterSettings {
     this.receiptPreset = ReceiptPreset.thermal80,
     this.labelPreset = LabelPreset.standard4030,
     this.labelProtocol = LabelPrinterProtocol.auto,
+    this.useWindowsLabelPaper = true,
     this.customWidth = 80,
     this.customHeight = 0, // 0 means continuous/auto
     this.customMargin = 2,
@@ -77,6 +82,7 @@ class PrinterSettings {
     ReceiptPreset? receiptPreset,
     LabelPreset? labelPreset,
     LabelPrinterProtocol? labelProtocol,
+    bool? useWindowsLabelPaper,
     double? customWidth,
     double? customHeight,
     double? customMargin,
@@ -93,6 +99,7 @@ class PrinterSettings {
       receiptPreset: receiptPreset ?? this.receiptPreset,
       labelPreset: labelPreset ?? this.labelPreset,
       labelProtocol: labelProtocol ?? this.labelProtocol,
+      useWindowsLabelPaper: useWindowsLabelPaper ?? this.useWindowsLabelPaper,
       customWidth: customWidth ?? this.customWidth,
       customHeight: customHeight ?? this.customHeight,
       customMargin: customMargin ?? this.customMargin,
@@ -111,6 +118,7 @@ class PrinterSettingsRepository {
   static const String _paperTypeKey = 'paper_type';
   static const String _receiptPresetKey = 'receipt_preset';
   static const String _labelPresetKey = 'label_preset';
+  static const String _driverPaperKey = 'windows_label_driver_paper';
   static const String _labelProtocolKey = 'label_protocol';
   static const String _customWidthKey = 'custom_width';
   static const String _customHeightKey = 'custom_height';
@@ -152,6 +160,7 @@ class PrinterSettingsRepository {
       receiptPreset: receiptPreset,
       labelPreset: labelPreset,
       labelProtocol: labelProtocol,
+      useWindowsLabelPaper: prefs.getBool(_driverPaperKey) ?? true,
       customWidth: prefs.getDouble(_customWidthKey) ?? 40,
       customHeight: prefs.getDouble(_customHeightKey) ?? 30,
       customMargin: prefs.getDouble(_customMarginKey) ?? 2,
@@ -202,6 +211,11 @@ class PrinterSettingsRepository {
   Future<void> saveLabelPreset(LabelPreset preset) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_labelPresetKey, preset.name);
+  }
+
+  Future<void> saveWindowsLabelPaper(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_driverPaperKey, enabled);
   }
 
   Future<void> saveLabelProtocol(LabelPrinterProtocol protocol) async {

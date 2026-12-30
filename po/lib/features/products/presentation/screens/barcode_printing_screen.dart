@@ -24,7 +24,7 @@ class BarcodePrintingScreen extends HookConsumerWidget {
     })>>({});
     final isPrinting = useState(false);
     final showName = useState(true);
-    final showPrice = useState(true);
+    final showPrice = useState(false);
     final showBarcodeText = useState(true);
 
     final totalToPrint = selectedProducts.value.values.fold(0, (a, b) => a + b.qty);

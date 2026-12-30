@@ -172,6 +172,7 @@ class DevicesTab extends HookConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     DropdownButtonFormField<LabelPrinterProtocol>(
+                      isExpanded: true,
                       value: pSettings.labelProtocol,
                       decoration: const InputDecoration(border: OutlineInputBorder(), contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8)),
                       items: const [
@@ -188,13 +189,13 @@ class DevicesTab extends HookConsumerWidget {
                       },
                     ),
                     const SizedBox(height: 8),
-                    const Text('اتركه تلقائي - البرنامج يكتشف النوع المناسب', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                    const Text('للبلوتوث اختر تلقائي لطابعة ESC/POS أو اختر TSPL أو ZPL حسب الطابعة.', style: TextStyle(color: Colors.grey, fontSize: 12)),
                   ],
                 ),
               ),
             ),
 
-            if (pSettings.receiptPreset == ReceiptPreset.custom || pSettings.labelProtocol != LabelPrinterProtocol.pdf) ...[
+            ...[
               const SizedBox(height: 32),
               const Text('إعدادات القياس والأبعاد (بالمليمتر)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.blue)),
               const SizedBox(height: 16),
@@ -204,15 +205,15 @@ class DevicesTab extends HookConsumerWidget {
                     child: TextField(
                       controller: widthController,
                       decoration: const InputDecoration(labelText: 'العرض (mm)', border: OutlineInputBorder()),
-                      keyboardType: TextInputType.number,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: TextField(
                       controller: heightController,
-                      decoration: const InputDecoration(labelText: 'الارتفاع (mm)', border: OutlineInputBorder(), hintText: '0 للمستمر'),
-                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'الارتفاع (mm)', border: OutlineInputBorder(), hintText: 'أكبر من صفر للملصقات'),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -220,7 +221,7 @@ class DevicesTab extends HookConsumerWidget {
                     child: TextField(
                       controller: marginController,
                       decoration: const InputDecoration(labelText: 'الحاشية (mm)', border: OutlineInputBorder()),
-                      keyboardType: TextInputType.number,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     ),
                   ),
                 ],
@@ -230,10 +231,15 @@ class DevicesTab extends HookConsumerWidget {
                 icon: const Icon(Icons.check_circle_outline),
                 label: const Text('حفظ الأبعاد المخصصة'),
                 onPressed: () async {
-                  final w = double.tryParse(widthController.text) ?? pSettings.customWidth;
-                  final h = double.tryParse(heightController.text) ?? pSettings.customHeight;
-                  final m = double.tryParse(marginController.text) ?? pSettings.customMargin;
-                  
+                  double? parse(String text) => double.tryParse(text.trim().replaceAll(',', '.').replaceAll('٫', '.'));
+                  final w = parse(widthController.text);
+                  final h = parse(heightController.text);
+                  final m = parse(marginController.text);
+                  if (w == null || h == null || m == null || !w.isFinite || !h.isFinite || !m.isFinite ||
+                      w <= 0 || h < 0 || m < 0) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تحقق من الأبعاد بالمليمتر.')));
+                    return;
+                  }
                   await ref.read(printerSettingsRepositoryProvider).saveCustomDimensions(
                     width: w,
                     height: h,
@@ -420,13 +426,13 @@ class DevicesTab extends HookConsumerWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Column(
+                Expanded(child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                     Text(subtitle, style: TextStyle(color: Colors.grey[600], fontSize: 12)),
                   ],
-                ),
+                )),
                 if (printerName != null)
                   TextButton.icon(
                     onPressed: onAutoDetect,
@@ -436,11 +442,14 @@ class DevicesTab extends HookConsumerWidget {
               ],
             ),
             const SizedBox(height: 16),
-            Row(
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              runSpacing: 8,
               children: [
                 const Icon(Icons.print, color: Colors.blue),
                 const SizedBox(width: 12),
-                Expanded(
+                SizedBox(
+                  width: 155,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [

@@ -52,8 +52,9 @@ class BluetoothPrinterService {
 
   // The plugin owns one output stream. Never switch devices mid-invoice.
   Future<void> _session(String? address, Stream<List<int>>? commands) async {
-    if (_busy)
+    if (_busy) {
       throw const PrinterFailure('الطابعة مشغولة. انتظر انتهاء الإرسال.');
+    }
     final mac = address?.trim() ?? '';
     if (mac.isEmpty ||
         (defaultTargetPlatform == TargetPlatform.android &&
@@ -73,7 +74,9 @@ class BluetoothPrinterService {
         }
         if (commands == null) return;
         var sent = false;
-        await for (final bytes in commands) {
+        await for (final bytes in commands.timeout(
+          const Duration(seconds: 45),
+        )) {
           // Android expects List<Int>. Uint8List is decoded as ByteArray.
           if (bytes.isEmpty ||
               !await write(List<int>.of(bytes, growable: false))) {
@@ -128,19 +131,26 @@ Uint8List escPosPage(PdfRaster page, {required bool receipt}) {
   for (var y = 0; y < height; y += 128) {
     final rows = (height - y).clamp(1, 128);
     result.add([29, 118, 48, 0, stride & 255, stride >> 8, rows, 0]);
-    final data = Uint8List(rows * stride);
-    for (var r = 0; r < rows; r++) {
-      var i = (y + r) * width * 4;
-      for (var x = 0; x < width; x++, i += 4) {
-        final gray =
-            (299 * rgba[i] + 587 * rgba[i + 1] + 114 * rgba[i + 2]) ~/ 1000;
-        if ((255 - gray) * rgba[i + 3] > 127 * 255) {
-          data[r * stride + (x >> 3)] |= 128 >> (x & 7);
-        }
-      }
-    }
-    result.add(data);
+    result.add(monochromeRows(page, y, rows));
   }
   if (receipt) result.add([10, 10, 10]);
   return result.takeBytes();
+}
+
+Uint8List monochromeRows(PdfRaster page, int y, int rows) {
+  final width = page.width;
+  final stride = (width + 7) ~/ 8;
+  final rgba = page.pixels;
+  final data = Uint8List(rows * stride);
+  for (var r = 0; r < rows; r++) {
+    var i = (y + r) * width * 4;
+    for (var x = 0; x < width; x++, i += 4) {
+      final gray =
+          (299 * rgba[i] + 587 * rgba[i + 1] + 114 * rgba[i + 2]) ~/ 1000;
+      if ((255 - gray) * rgba[i + 3] > 127 * 255) {
+        data[r * stride + (x >> 3)] |= 128 >> (x & 7);
+      }
+    }
+  }
+  return data;
 }

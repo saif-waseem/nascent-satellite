@@ -1,3 +1,4 @@
+import 'dart:typed_data' show BytesBuilder;
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import '../../features/reports/data/report_repository.dart';
 import 'package:intl/intl.dart';
 import 'bluetooth_printing_service.dart';
 import 'tspl_generator.dart';
+import 'barcode_label.dart';
 
 
 class PrintingService {
@@ -290,7 +292,7 @@ class PrintingService {
     );
 
     final bytes = await pdf.save();
-    await _printPdf(bytes, settings.receiptPrinterId, format: pageFormat, useDirectPrint: useDirectPrint || (settings.receiptPrinterId != null), isLabel: false);
+    await _printPdf(bytes, settings.receiptPrinterId, format: pageFormat, useDirectPrint: useDirectPrint || (settings.receiptPrinterId != null), isLabel: false, selectedSettings: settings);
   }
 
   Future<void> printBarcodeLabel({
@@ -301,7 +303,7 @@ class PrintingService {
     String? category,
     int count = 1,
     bool showName = true,
-    bool showPrice = true,
+    bool showPrice = false,
     bool showBarcodeText = true,
   }) async {
     await printAllBarcodeLabels(
@@ -314,204 +316,65 @@ class PrintingService {
   }
 
   Future<void> printAllBarcodeLabels({
-    required List<({String name, String barcode, double price, int count})> items,
+    required List<LabelItem> items,
     required String currency,
     bool showName = true,
-    bool showPrice = true,
+    bool showPrice = false,
     bool showBarcodeText = true,
   }) async {
     final settings = await _repo.getSettings();
-    final printerName = settings.labelPrinterId;
-    
-    if (settings.labelProtocol == LabelPrinterProtocol.tspl) {
-      await _printRawTspl(items, printerName, currency, showName, showPrice, showBarcodeText, settings);
-    } else {
-      await _printWithPackage(items, printerName, currency, showName, showPrice, showBarcodeText, settings);
-    }
+    await _printLabels(items, settings, currency: currency, showName: showName,
+        showPrice: showPrice, showCode: showBarcodeText);
   }
 
-  Future<void> _printRawTspl(
-    List<({String name, String barcode, double price, int count})> items,
-    String? printerName,
-    String currency,
-    bool showName,
-    bool showPrice,
-    bool showBarcodeText,
-    PrinterSettings settings,
-  ) async {
-    final pageW = settings.customWidth > 0 ? settings.customWidth.toDouble() : 40.0;
-    final pageH = settings.customHeight > 0 ? settings.customHeight.toDouble() : 30.0;
-
-    final batch = <int>[];
-    
-    // تم إزالة أوامر SIZE و GAP و DIRECTION. 
-    // إرسالها برمجياً قد يلغي معايرة الطابعة الداخلية ويتسبب في تخطي ملصقات.
-    // يجب الاعتماد على معايرة حساس الطابعة الفيزيائي.
-
+  Future<void> _printLabels(List<LabelItem> items, PrinterSettings settings, {
+    String currency = '', bool showName = true, bool showPrice = false,
+    bool showCode = true, double? testHeight,
+  }) async {
+    if (items.isEmpty) throw const PrinterFailure('اختر منتجاً للطباعة.');
+    final label = BarcodeLabel(settings.customWidth, testHeight ?? settings.customHeight);
     for (final item in items) {
-      for (int i = 0; i < item.count; i++) {
-        batch.addAll(await buildOneLabel(
-          name: showName ? item.name : '',
-          price: showPrice ? _formatPrice(item.price) : '',
-          barcode: item.barcode,
-          currency: currency,
-          widthMm: pageW,
-          heightMm: pageH,
-        ));
+      label.validate(item);
+    }
+    final font = await _loadArabicFont();
+    final pdf = pw.Document();
+    for (final item in items) {
+      for (var i = 0; i < item.count; i++) {
+        pdf.addPage(label.page(item, font, showName: showName, showCode: showCode,
+          price: showPrice ? '${_formatPrice(item.price)} $currency' : null));
       }
     }
-
-    if (batch.isEmpty) return;
-    
-    if (settings.useBluetoothForLabels) {
-      await bluetoothPrinterProvider.send(settings.bluetoothLabelPrinterMac, Stream.value(batch));
+    final bytes = await pdf.save();
+    final printer = settings.labelPrinterId;
+    final zplBluetooth = settings.useBluetoothForLabels && settings.labelProtocol == LabelPrinterProtocol.zpl;
+    if (settings.labelProtocol == LabelPrinterProtocol.tspl || zplBluetooth) {
+      final commands = _pages(bytes, 203.2).map(zplBluetooth ? zplPage : tsplPage);
+      if (settings.useBluetoothForLabels) {
+        await bluetoothPrinterProvider.send(settings.bluetoothLabelPrinterMac, commands);
+        return;
+      }
+      if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows || printer == null || printer.isEmpty) {
+        throw const PrinterFailure('اختر طابعة TSPL من إعدادات الأجهزة.');
+      }
+      final batch = BytesBuilder(copy: false);
+      await for (final page in commands) {
+        batch.add(page);
+      }
+      if (batch.isEmpty || !await WindowsPrinter.printRawData(
+          printerName: printer, data: batch.takeBytes(), useRawDatatype: true)) {
+        throw const PrinterFailure('تعذّر إرسال الملصقات للطابعة المختارة.');
+      }
       return;
     }
-
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows && printerName != null && printerName.isNotEmpty) {
-      try {
-        await WindowsPrinter.printRawData(
-          printerName: printerName,
-          data: Uint8List.fromList(batch),
-          useRawDatatype: true,
-        );
-      } catch (e) {
-        debugPrint('Raw TSPL printing failed: $e');
-      }
-    }
-  }
-
-  Future<void> _printWithPackage(
-    List<({String name, String barcode, double price, int count})> items,
-    String? printerName,
-    String currency,
-    bool showName,
-    bool showPrice,
-    bool showBarcodeText,
-    PrinterSettings settings,
-  ) async {
-    final arabicFont = await _loadArabicFont();
-    final pdf = pw.Document();
-
-    final pageW = settings.customWidth > 0 ? settings.customWidth.toDouble() : 40.0;
-    final pageH = settings.customHeight > 0 ? settings.customHeight.toDouble() : 30.0;
-
-    // مقاس الصفحة الفعلي (يجب أن يتطابق مع الويندوز)
-    final customPageFormat = PdfPageFormat(
-      pageW * PdfPageFormat.mm, 
-      pageH * PdfPageFormat.mm, 
-      marginAll: 0,
-    );
-    
-    for (final item in items) {
-      for (int i = 0; i < item.count; i++) {
-        pdf.addPage(
-          pw.Page(
-            pageFormat: customPageFormat,
-            theme: _createTheme(arabicFont),
-            build: (pw.Context context) {
-              return pw.Directionality(
-                textDirection: pw.TextDirection.rtl,
-                child: pw.Center(
-                  child: pw.Padding(
-                    padding: const pw.EdgeInsets.all(1),
-                    child: pw.Column(
-                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: pw.CrossAxisAlignment.center,
-                      children: [
-                        if (showName && item.name.isNotEmpty)
-                          pw.Text(
-                            item.name.trim().isEmpty ? 'غير مصنف' : item.name.trim(),
-                            style: pw.TextStyle(font: arabicFont, fontSize: 8),
-                            maxLines: 1,
-                            overflow: pw.TextOverflow.clip,
-                          )
-                        else
-                          pw.SizedBox(height: 1),
-
-                        pw.Container(
-                          height: 28,
-                          child: pw.BarcodeWidget(
-                            barcode: pw.Barcode.code128(),
-                            data: item.barcode,
-                            drawText: showBarcodeText,
-                            textStyle: pw.TextStyle(font: arabicFont, fontSize: 7, fontWeight: pw.FontWeight.bold),
-                          ),
-                        ),
-
-                        if (showPrice)
-                          pw.Text(
-                            '${_formatPrice(item.price)} $currency',
-                            style: pw.TextStyle(font: arabicFont, fontSize: 9, fontWeight: pw.FontWeight.bold),
-                          )
-                        else
-                          pw.SizedBox(height: 1),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        );
-      }
-    }
-
-    if (pdf.document.pdfPageList.pages.isNotEmpty) {
-      final Uint8List pdfBytes = await pdf.save();
-      
-      await _printPdf(
-        pdfBytes, 
-        printerName, 
-        format: customPageFormat, 
-        useDirectPrint: printerName != null && printerName.isNotEmpty, 
-        isLabel: true,
-        usePrinterSettings: false, // إجبار الويندوز على مقاس الكود لمنع الفراغات
-        dynamicLayout: false,
-      );
-    }
+    await _printPdf(bytes, printer, format: label.format,
+      useDirectPrint: true, isLabel: true, dynamicLayout: false,
+      selectedSettings: settings);
   }
 
   Future<void> printBlankLabelTest({required double heightMm}) async {
-    final settings = await _repo.getSettings();
-    final printerName = settings.labelPrinterId;
-    
-    if (settings.labelProtocol == LabelPrinterProtocol.tspl) {
-      final items = [
-        for (int i = 0; i < 3; i++)
-          (name: 'Test ${i + 1}', barcode: '12345678', price: 0.0, count: 1)
-      ];
-      await _printRawTspl(items, printerName, '', true, false, false, settings);
-      return;
-    }
-
-    // العرض يبقى ثابتاً بناءً على إعداداتك الفعالية أو القيمة الافتراضية 40
-    final double rawW = settings.customWidth > 0 ? settings.customWidth : 40.0;
-
-    // تحويل المقاسات إلى نقاط الطباعة الخاصة بـ PdfPageFormat
-    final double exactWidth = rawW * PdfPageFormat.mm;
-    final double exactHeight = heightMm * PdfPageFormat.mm;
-    
-    final customPageFormat = PdfPageFormat(exactWidth, exactHeight, marginAll: 0);
-
-    final doc = pw.Document();
-    
-    // نفس الكود السابق الخاص بك تماماً لبناء الصفحات (على سبيل المثال الـ 3 صفحات)
-    for (int i = 0; i < 3; i++) {
-      doc.addPage(
-        pw.Page(
-          pageFormat: customPageFormat,
-          build: (pw.Context context) {
-            return pw.Center(
-              child: pw.Text("Test ${i + 1}", style: pw.TextStyle(fontSize: 10)),
-            );
-          },
-        ),
-      );
-    }
-
-    await _printPdf(await doc.save(), printerName, format: customPageFormat,
-        isLabel: true, useDirectPrint: true, dynamicLayout: false);
+    await _printLabels([for (var i = 1; i <= 3; i++)
+      (name: 'اختبار $i', barcode: '12345678', price: 0.0, count: 1)],
+      await _repo.getSettings(), testHeight: heightMm);
   }
 
   Future<void> printPurchaseInvoice(PurchaseInvoiceModel invoice) async {
@@ -605,11 +468,16 @@ class PrintingService {
     );
 
     final Uint8List pdfBytes = await pdf.save();
-    await _printPdf(pdfBytes, settings.receiptPrinterId, format: pageFormat, useDirectPrint: settings.receiptPrinterId != null, isLabel: false);
+    await _printPdf(pdfBytes, settings.receiptPrinterId, format: pageFormat, useDirectPrint: settings.receiptPrinterId != null, isLabel: false, selectedSettings: settings);
   }
 
-  Future<void> _printPdf(Uint8List pdfBytes, String? printerName, {PdfPageFormat? format, bool useDirectPrint = false, bool isLabel = false, bool usePrinterSettings = false, bool dynamicLayout = true}) async {
-    final settings = await _repo.getSettings();
+  // Start rendering only after the selected Bluetooth socket is open.
+  Stream<PdfRaster> _pages(Uint8List bytes, double dpi) async* {
+    yield* Printing.raster(bytes, dpi: dpi);
+  }
+
+  Future<void> _printPdf(Uint8List pdfBytes, String? printerName, {PdfPageFormat? format, bool useDirectPrint = false, bool isLabel = false, bool usePrinterSettings = false, bool dynamicLayout = true, PrinterSettings? selectedSettings}) async {
+    final settings = selectedSettings ?? await _repo.getSettings();
     final effectiveFormat = format ?? PdfPageFormat.roll80;
 
     if (isLabel ? settings.useBluetoothForLabels : settings.useBluetooth) {
@@ -620,9 +488,21 @@ class PrintingService {
         _ => null,
       };
       final dpi = isLabel || dots == null ? 203.2 : dots * 72 / effectiveFormat.width;
-      final pages = Printing.raster(pdfBytes, dpi: dpi);
+      final pages = _pages(pdfBytes, dpi);
       await bluetoothPrinterProvider.send(mac,
         pages.map((page) => escPosPage(page, receipt: !isLabel)));
+      return;
+    }
+
+    if (isLabel && printerName != null && printerName.isNotEmpty) {
+      final printer = (await Printing.listPrinters()).firstWhere(
+        (p) => p.name == printerName || p.url == printerName,
+        orElse: () => throw const PrinterFailure('طابعة الملصقات المحفوظة غير متاحة.'),
+      );
+      if (!await Printing.directPrintPdf(printer: printer, onLayout: (_) async => pdfBytes,
+          format: effectiveFormat, usePrinterSettings: false, dynamicLayout: false)) {
+        throw const PrinterFailure('تعذّر إرسال الملصقات للطابعة المختارة.');
+      }
       return;
     }
 
@@ -654,11 +534,14 @@ class PrintingService {
       }
     }
 
-    await Printing.layoutPdf(
+    final sent = await Printing.layoutPdf(
+      forceCustomPrintPaper: isLabel,
       format: effectiveFormat,
+      dynamicLayout: dynamicLayout,
       onLayout: (PdfPageFormat f) async => pdfBytes,
-      name: 'وصل',
+      name: isLabel ? 'ملصقات الباركود' : 'وصل',
     );
+    if (!sent) throw const PrinterFailure('لم يُرسل طلب الطباعة.');
   }
 
   Future<void> openCashDrawer() async {
@@ -695,17 +578,13 @@ class PrintingService {
     final arabicFont = await _loadArabicFont();
     final pdf = pw.Document();
 
-    if (!isReceipt && settings.labelProtocol == LabelPrinterProtocol.tspl) {
-      await printBlankLabelTest(heightMm: settings.customHeight);
+    if (!isReceipt) {
+      await _printLabels([(name: 'اختبار الطباعة', barcode: 'TEST123456', price: 0.0, count: 1)], settings);
       return;
     }
-    final format = isReceipt 
-      ? (settings.receiptPreset == ReceiptPreset.custom 
-          ? PdfPageFormat(settings.customWidth * PdfPageFormat.mm, (settings.customHeight > 0 ? settings.customHeight : 100) * PdfPageFormat.mm, marginAll: settings.customMargin * PdfPageFormat.mm)
-          : settings.receiptPreset == ReceiptPreset.thermal58 ? PdfPageFormat.roll57 : PdfPageFormat.roll80)
-      : (settings.labelPreset == LabelPreset.custom
-          ? PdfPageFormat(settings.customWidth * PdfPageFormat.mm, (settings.customHeight > 0 ? settings.customHeight : 40) * PdfPageFormat.mm, marginAll: settings.customMargin * PdfPageFormat.mm)
-          : const PdfPageFormat(40 * PdfPageFormat.mm, 30 * PdfPageFormat.mm));
+    final format = settings.receiptPreset == ReceiptPreset.custom
+        ? PdfPageFormat(settings.customWidth * PdfPageFormat.mm, (settings.customHeight > 0 ? settings.customHeight : 100) * PdfPageFormat.mm, marginAll: settings.customMargin * PdfPageFormat.mm)
+        : settings.receiptPreset == ReceiptPreset.thermal58 ? PdfPageFormat.roll57 : PdfPageFormat.roll80;
 
     pdf.addPage(
       pw.Page(
@@ -720,7 +599,7 @@ class PrintingService {
                 pw.Text('صفحة اختبار الطباعة', style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold)),
                 pw.SizedBox(height: 10),
                 pw.Text('العرض: ${format.width / PdfPageFormat.mm} mm'),
-                pw.Text('الارتفاع: ${format.height / PdfPageFormat.mm} mm'),
+                if (format.height.isFinite) pw.Text('الارتفاع: ${format.height / PdfPageFormat.mm} mm'),
                 pw.Text('الحاشية: ${settings.customMargin} mm'),
                 pw.SizedBox(height: 10),
                 pw.BarcodeWidget(
@@ -739,7 +618,7 @@ class PrintingService {
 
     final bytes = await pdf.save();
     final printerId = isReceipt ? settings.receiptPrinterId : settings.labelPrinterId;
-    await _printPdf(bytes, printerId, format: format, useDirectPrint: printerId != null && printerId.isNotEmpty, isLabel: !isReceipt);
+    await _printPdf(bytes, printerId, format: format, useDirectPrint: printerId != null && printerId.isNotEmpty, isLabel: !isReceipt, selectedSettings: settings);
   }
 
   Future<void> printShiftReport({

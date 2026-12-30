@@ -144,6 +144,23 @@ test('two independent shops on Firestore',async t=>{
    await assertFails(put(buyer,'orders/new',{...theirs,userId:a,status:'active'}));
    await assertFails(put(buyer,'orders/new',{...mine,userId:a2,status:'active'}));
  });
+ await t.test('only the shop admin can block and unblock its buyer, including active sessions',async()=>{
+   const profile='users/'+a;
+   const purchase={...mine,userId:a,status:'active'};
+   await assertSucceeds(put(buyer,'orders/preBlock',purchase));
+   for(const db of [buyer,cashier,foreign,stranger]) await assertFails(edit(db,profile,{isBlocked:true}));
+   await assertFails(edit(admin,profile,{isBlocked:'true'}));
+   await assertFails(edit(admin,profile,{isBlocked:true,identityUid:'ma'}));
+   await assertSucceeds(edit(admin,profile,{isBlocked:true}));
+   await assertSucceeds(read(buyer,profile));
+   await assertFails(edit(buyer,profile,{isBlocked:false}));
+   await assertFails(edit(buyer,profile,{cart:[]}));
+   await assertFails(put(buyer,'orders/blocked',purchase));
+   await assertFails(edit(buyer,'orders/preBlock',{address:'new'}));
+   await assertSucceeds(read(admin,'orders/preBlock'));
+   await assertSucceeds(edit(admin,profile,{isBlocked:false}));
+   await assertSucceeds(put(buyer,'orders/unblocked',purchase));
+ });
  await t.test('customer profiles require the right shop or verified owner',async()=>{
    await assertSucceeds(read(buyer,'users/'+a));
    await assertSucceeds(read(admin,'users/'+a));
@@ -158,6 +175,7 @@ test('two independent shops on Firestore',async t=>{
    await assertFails(read(admin,'users/'+b+'/daily_stats/today'));
    await assertFails(edit(buyer,'users/'+a,{loyaltyPoints:2000}));
    await seed({['users/'+a]:{...mine,identityUid:'buyer',accountState:'pendingDeletion'}});
+   await assertFails(edit(admin,'users/'+a,{isBlocked:false}));
    await assertFails(read(buyer,'orders/a'));
  });
  await t.test('public projections are readable without exposing private records or allowing publishing',async()=>{

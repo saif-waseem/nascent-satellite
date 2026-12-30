@@ -19,3 +19,7 @@ verify_jwt = false
 [functions.device-versions]
 # Verified Firebase owner/admin or active licensed device.
 verify_jwt = false
+
+[functions.ledger-read]
+# Server verifies the licensed seat or matching activation proof.
+verify_jwt = false

@@ -1,5 +1,4 @@
-import 'dart:convert';
-import 'package:http/http.dart' as http;
+import 'package:gd_lan/device_seat.dart';
 import 'package:shared_models/shared_models.dart';
 import 'local_db_service.dart';
 
@@ -31,22 +30,15 @@ class PreviousLedger {
     if (receive == null && LocalDbService.storesOnlyLocally(tenant)) return;
     final sales = table == 'sales_invoices';
     if (!sales && table != 'customers') throw ArgumentError.value(table);
-    for (int offset = 0; ; offset += 250) {
-      if (receive == null && LocalDbService.storesOnlyLocally(tenant)) return;
-      final url = Uri.parse(ProductCatalog.url + '/rest/v1/' + table).replace(
-        queryParameters: {
-          'tenant_id': 'eq.' + tenant,
-          'order': 'id.asc',
-          'limit': '250',
-          'offset': offset.toString(),
-        },
-      );
-      final response = await http
-          .get(url, headers: {'apikey': ProductCatalog.key})
-          .timeout(const Duration(seconds: 12));
-      if (response.statusCode != 200)
-        throw StateError('تعذّر جلب الأرشيف السابق');
-      final rows = jsonDecode(utf8.decode(response.bodyBytes)) as List;
+    String? after;
+    while(true) {
+      if(receive==null && LocalDbService.storesOnlyLocally(tenant))return;
+      final result=await DeviceSeat.archive(tenant,table,after:after);
+      final rows=result['rows'] as List;
+      if(rows.any((r)=>r is! Map || r['tenant_id']!=tenant || r['id'] is! String || (r['id'] as String).isEmpty)){
+        throw StateError('تعذر التحقق من ملكية بيانات الأرشيف');
+      }
+      if(receive==null && LocalDbService.storesOnlyLocally(tenant))return;
       for (final row in rows) {
         final id = row['id'];
         if (row['tenant_id'] != tenant || id is! String || id.isEmpty) continue;
@@ -68,6 +60,9 @@ class PreviousLedger {
         }
       }
       if (rows.length < 250) break;
+      final cursor=rows.last['id'] as String;
+      if(cursor==after)throw StateError('تعذر متابعة الأرشيف');
+      after=cursor;
     }
   }
 

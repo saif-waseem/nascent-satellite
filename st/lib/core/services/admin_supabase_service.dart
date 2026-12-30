@@ -185,16 +185,7 @@ class AdminSupabaseService {
     await client.from('categories').delete().eq('tenant_id',tenantId).eq('id', categoryId).select('id').single();
   }
 
-  // ==================== 3. POS Cashier Invoices Sync (SQL) ====================
-
-  Stream<List<SalesInvoiceModel>> getSalesInvoicesStream(String tenantId) {
-    return client
-        .from('sales_invoices')
-        .stream(primaryKey: ['id'])
-        .eq('tenant_id', tenantId)
-        .order('created_at', ascending: false)
-        .map((rows) => rows.map((r) => SalesInvoiceModel.fromJson(r)).toList());
-  }
+  // Invoices are read by the scoped provider in admin_firestore_service.dart.
 
   // ==================== 4. Video & Media Upload (Supabase Storage - Cloudflare CDN) ====================
 

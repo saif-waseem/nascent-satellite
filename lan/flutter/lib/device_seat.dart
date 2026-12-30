@@ -106,9 +106,13 @@ class DeviceSeat {
   ) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
-      final request = await client.postUrl(
-        Uri.parse(data['action']=='cars-sync'?'$_service/functions/v1/cars-sync':data['action']=='staff'?'$_service/functions/v1/pos-staff':'$_service/functions/v1/device-license'),
-      );
+      final endpoint = switch (data['action']) {
+        'cars-sync' => 'cars-sync',
+        'ledger-read' => 'ledger-read',
+        'staff' => 'pos-staff',
+        _ => 'device-license',
+      };
+      final request = await client.postUrl(Uri.parse('$_service/functions/v1/$endpoint'));
       request.followRedirects = false;
       request.headers.contentType = ContentType.json;
       request.headers.set('apikey', _publishable);
@@ -156,6 +160,18 @@ class DeviceSeat {
     } finally {
       client.close(force: true);
     }
+  }
+
+  static Future<Map<String,dynamic>> archive(String tenant,String resource,{String? after,String? code}) async {
+    final cars=resource=='car_profile';
+    if(!cars && resource!='customers' && resource!='sales_invoices')throw ArgumentError('Unknown collection');
+    if (cars && code!=null){
+      return _send({'action':'ledger-read','resource':resource,'code':code},null);
+    }
+    final module=cars?'cars':'pos';
+    final key=await _vault.read(key:'seat_key_$module');
+    if(tenant.trim().isEmpty || key==null || key.isEmpty)throw StateError('فعّل هذا الجهاز أولاً');
+    return _send({'action':'ledger-read','resource':resource,'tenant':tenant,'device':key,if(after!=null)'after':after},null);
   }
 
   // Do not replay an approval code if the connection is lost.

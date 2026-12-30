@@ -1,3 +1,4 @@
+import 'ledger_refresh.dart';
 import 'package:gd_lan/device_seat.dart';
 import 'package:shared_models/shared_models.dart';
 import 'local_db_service.dart';
@@ -30,10 +31,14 @@ class PreviousLedger {
     if (receive == null && LocalDbService.storesOnlyLocally(tenant)) return;
     final sales = table == 'sales_invoices';
     if (!sales && table != 'customers') throw ArgumentError.value(table);
+    final pending = receive==null && !sales
+        ? LedgerRefresh(tenant,table,LocalDbService.getBox<CustomerModel>('customers'))
+        : null;
     String? after;
     while(true) {
       if(receive==null && LocalDbService.storesOnlyLocally(tenant))return;
       final result=await DeviceSeat.archive(tenant,table,after:after);
+      pending?.capturePending();
       final rows=result['rows'] as List;
       if(rows.any((r)=>r is! Map || r['tenant_id']!=tenant || r['id'] is! String || (r['id'] as String).isEmpty)){
         throw StateError('تعذر التحقق من ملكية بيانات الأرشيف');
@@ -56,7 +61,9 @@ class PreviousLedger {
           if (!box.containsKey(id)) await box.put(id, _mapRowToInvoice(row));
         } else {
           final box = LocalDbService.getBox<CustomerModel>('customers');
-          if (!box.containsKey(id)) await box.put(id, _mapRowToCustomer(row));
+          if (!box.containsKey(id) && pending!.accepts(id,tenant,null)) {
+            await box.put(id, _mapRowToCustomer(row));
+          }
         }
       }
       if (rows.length < 250) break;

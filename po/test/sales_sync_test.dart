@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:pos_app/features/customers/data/customer_repository.dart';
 import 'dart:io';
 import 'package:flutter/widgets.dart';
 import 'package:pos_app/core/services/pos_transfer.dart';
@@ -30,6 +32,10 @@ class MockFirestoreRestService extends FirestoreRestService {
   MockFirestoreRestService() : super(projectId: 'test', apiKey: 'test');
   
   bool failNextRequest = false;
+  Future<List<Map<String,dynamic>>> Function(String)? query;
+  @override
+  Future<List<Map<String,dynamic>>> runQuery(String collectionId, Map<String,dynamic> structuredQuery) async =>
+      await query?.call(collectionId) ?? [];
   
   @override
   Future<void> setDocument(String path, Map<String, dynamic> data, {bool isUpdate = false}) async {
@@ -97,6 +103,52 @@ void main() {
     await Hive.box<TenantModel>('tenants').clear();
     await Hive.box<SalesInvoiceModel>('sales').clear();
     await Hive.box<SyncQueueItem>('sync_queue').clear();
+  });
+
+  test('a customer in another store cannot be changed, deleted or credited', () async {
+    final scope=ProviderContainer();
+    addTearDown(scope.dispose);
+    final repo=scope.read(customerRepositoryProvider);
+    final box=Hive.box<CustomerModel>('customers');
+    final a=CustomerModel(id:'same',tenantId:'first',name:'A',phoneNumber:'',createdAt:DateTime(2026));
+    await box.put('same',a);
+    final b=a.copyWith(tenantId:'second',name:'B');
+    await expectLater(repo.updateCustomer('second',b),throwsStateError);
+    await expectLater(repo.addCustomer('second',b),throwsStateError);
+    await expectLater(repo.updateCustomerPoints('second','same',2),throwsStateError);
+    await expectLater(repo.deleteCustomer('second','same'),throwsStateError);
+    expect(box.get('same'),a);
+    expect(Hive.box<SyncQueueItem>('sync_queue').isEmpty,isTrue);
+  });
+
+  test('a late response cannot undo a local edit, revive a pending deletion or replace a different shop',() async {
+    const shop='tenant_1';
+    final rest=MockFirestoreRestService();
+    final scope=ProviderContainer(overrides:[firestoreRestServiceProvider.overrideWithValue(rest)]);
+    addTearDown(scope.dispose);
+    final repo=scope.read(customerRepositoryProvider);
+    final box=Hive.box<CustomerModel>('customers');
+    final queue=Hive.box<SyncQueueItem>('sync_queue');
+    await Hive.box<TenantModel>('tenants').put(shop,TenantModel(id:shop,name:'shop',posTier:'D',isPosEnabled:true,adminIds:const [],createdAt:DateTime(2026)));
+    final a=CustomerModel(id:'a',tenantId:shop,name:'A',phoneNumber:'',createdAt:DateTime(2026),balance:15);
+    final b=a.copyWith(id:'b');
+    final foreign=a.copyWith(id:'c',tenantId:'another');
+    await box.putAll({'a':a,'b':b,'c':foreign});
+    await repo.deleteCustomer(shop,'b');
+    expect(queue.values.single.data['tenantId']??queue.values.single.data['_queueTenant'],shop);
+    final wait=Completer<List<Map<String,dynamic>>>();
+    rest.query=(table)async=>table=='customers'?await wait.future:[];
+    final refresh=repo.refreshCustomers(shop);
+    await queue.clear();
+    await repo.updateCustomer(shop,a.copyWith(balance:99));
+    await queue.clear();
+    wait.complete([a.toJson(),b.toJson(),a.copyWith(id:'c').toJson(),a.copyWith(id:'d').toJson(),foreign.copyWith(id:'e').toJson()]);
+    await refresh;
+    expect(box.get('a')?.balance,99);
+    expect(box.containsKey('b'),isFalse);
+    expect(box.get('c'),foreign);
+    expect(box.get('d')?.tenantId,shop);
+    expect(box.containsKey('e'),isFalse);
   });
 
   test('matching local IDs never cross shops when reading, charging or refunding', () async {

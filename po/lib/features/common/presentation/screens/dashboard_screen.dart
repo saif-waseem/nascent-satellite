@@ -691,7 +691,7 @@ class _SyncStatusBadge extends StatelessWidget {
           Icon(isSynced ? Icons.check_circle : Icons.sync, color: isSynced ? Colors.green : Colors.orange, size: 16),
           const SizedBox(width: 8),
           Text(
-            isSynced ? 'متزامن' : 'جاري المزامنة',
+            isSynced ? 'متزامن' : syncStatus.syncState == SyncState.syncing ? 'جاري المزامنة' : 'محفوظ محلياً',
             style: TextStyle(color: isSynced ? Colors.green : Colors.orange, fontWeight: FontWeight.bold, fontSize: 12),
           ),
         ],

@@ -119,8 +119,8 @@ class FirestoreRestService {
       }
 
       final response = isUpdate 
-          ? await http.patch(Uri.parse(requestUrl), body: json.encode(firestoreData), headers: _headers)
-          : await http.post(Uri.parse('$baseUrl/${path.substring(0,path.lastIndexOf('/'))}?key=$apiKey&documentId=${Uri.encodeQueryComponent(path.split('/').last)}'), body: json.encode(firestoreData), headers: _headers);
+          ? await http.patch(Uri.parse(requestUrl), body: json.encode(firestoreData), headers: _headers).timeout(const Duration(seconds: 20))
+          : await http.post(Uri.parse('$baseUrl/${path.substring(0,path.lastIndexOf('/'))}?key=$apiKey&documentId=${Uri.encodeQueryComponent(path.split('/').last)}'), body: json.encode(firestoreData), headers: _headers).timeout(const Duration(seconds: 20));
 
       _checkAccess(response.statusCode);
       if (response.statusCode != 200 && response.statusCode != 201) {
@@ -143,7 +143,7 @@ class FirestoreRestService {
   Future<void> deleteDocument(String path) async {
     if (authToken == null) throw NetworkError();
     try {
-      final response = await http.delete(Uri.parse('$baseUrl/$path?key=$apiKey'), headers: _headers);
+      final response = await http.delete(Uri.parse('$baseUrl/$path?key=$apiKey'), headers: _headers).timeout(const Duration(seconds: 20));
       _checkAccess(response.statusCode);
       if (![200,204,404].contains(response.statusCode)) throw ServerError();
       _cache.clear();

@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, TargetPlatform;
+import '../../../../core/utils/windows_print_job.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -28,8 +28,7 @@ class DevicesTab extends HookConsumerWidget {
   }
 
   Widget _buildContent(BuildContext context, WidgetRef ref, PrinterSettings pSettings, AppSettings aSettings) {
-    final windowsLabels = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows &&
-        pSettings.canUseDriverPaper;
+    final windows = usesWindowsPrinting;
     // Local controllers to prevent rebuild flickering during typing
     final widthController = useTextEditingController(text: pSettings.customWidth.toString());
     final heightController = useTextEditingController(text: pSettings.customHeight.toString());
@@ -56,48 +55,58 @@ class DevicesTab extends HookConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('إعدادات الطابعات والأجهزة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            if (windows) const Text('يُستخدم مقاس الورق والهوامش من خصائص كل طابعة في ويندوز. عند عدم الاختيار تُستخدم الطابعة الافتراضية.'),
             const SizedBox(height: 24),
 
             // --- Receipt Printer Section ---
             _buildPrinterSection(
               context,
               ref,
-              title: 'طابعة الوصلات (Receipt Printer)',
+              isReceipt: true,
+              title: 'طابعة الفواتير',
               subtitle: 'تستخدم لطباعة وصولات البيع والمشتريات',
               printerName: pSettings.receiptPrinterId,
               onSelect: (name) => ref.read(printerSettingsRepositoryProvider).saveReceiptPrinter(name),
               onAutoDetect: () => _autoDetectPreset(ref, pSettings.receiptPrinterId, isReceipt: true),
             ),
-            
+
             const SizedBox(height: 16),
 
             // --- Barcode Printer Section ---
             _buildPrinterSection(
               context,
               ref,
-              title: 'طابعة الباركود (Barcode Printer)',
-              driverPaper: windowsLabels && pSettings.useWindowsLabelPaper,
+              title: 'طابعة الباركود',
+              isReceipt: false,
               subtitle: 'تستخدم لطباعة ملصقات الباركود للمواد',
               printerName: pSettings.labelPrinterId,
               onSelect: (name) => ref.read(printerSettingsRepositoryProvider).saveLabelPrinter(name),
               onAutoDetect: () => _autoDetectPreset(ref, pSettings.labelPrinterId, isReceipt: false),
             ),
-            
+
             const SizedBox(height: 16),
-            
-            if (windowsLabels)
+
+            const Text('محتوى ملصق الباركود', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            const Text('يُحفظ الاختيار على هذا الجهاز للطباعة الفردية والمجمّعة.'),
+            for (final (field, title, enabled) in [
+              (LabelField.name, 'اسم المنتج', pSettings.labelName),
+              (LabelField.price, 'السعر', pSettings.labelPrice),
+              (LabelField.code, 'الرقم أسفل الباركود', pSettings.labelCode),
+            ])
               SwitchListTile(
-                title: const Text('مقاس الملصق من ويندوز'),
-                subtitle: Text(pSettings.useWindowsLabelPaper
-                    ? 'تُقرأ أبعاد الورق والهوامش من تفضيلات الطابعة عند كل طباعة. الأبعاد اليدوية أدناه لا تغيّر الملصق.'
-                    : 'سيُستخدم عرض الملصق وارتفاعه المحفوظان أدناه.'),
-                value: pSettings.useWindowsLabelPaper,
-                onChanged: (enabled) async {
-                  await ref.read(printerSettingsRepositoryProvider).saveWindowsLabelPaper(enabled);
-                  if (context.mounted) ref.invalidate(printerSettingsProvider);
+                title: Text(title), value: enabled,
+                onChanged: (value) async {
+                  try {
+                    await ref.read(printerSettingsRepositoryProvider).saveLabelField(field, value);
+                  } catch (_) {
+                    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('تعذّر حفظ محتوى الملصق.')));
+                  } finally {
+                    if (context.mounted) ref.invalidate(printerSettingsProvider);
+                  }
                 },
               ),
-            // --- Barcode Bluetooth Section ---
+            if (!windows) ...[
             _buildBluetoothSection(
               context,
               ref,
@@ -111,7 +120,7 @@ class DevicesTab extends HookConsumerWidget {
             ),
 
             const SizedBox(height: 16),
-            
+
             // --- Receipt Bluetooth Section ---
             _buildBluetoothSection(
               context,
@@ -211,7 +220,6 @@ class DevicesTab extends HookConsumerWidget {
               ),
             ),
 
-            ...[
               const SizedBox(height: 32),
               const Text('إعدادات القياس والأبعاد (بالمليمتر)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.blue)),
               const SizedBox(height: 16),
@@ -268,7 +276,7 @@ class DevicesTab extends HookConsumerWidget {
                 },
               ),
             ],
-            
+
             const SizedBox(height: 32),
             const Divider(),
             const SizedBox(height: 24),
@@ -280,6 +288,7 @@ class DevicesTab extends HookConsumerWidget {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey.withOpacity(0.2))),
               child: Column(
                 children: [
+                  if (!windows) ...[
                   SwitchListTile(
                     title: const Text('الطباعة التلقائية (Auto Print)'),
                     subtitle: const Text('إرسال الفاتورة للطابعة فور إنهاء البيع'),
@@ -291,6 +300,7 @@ class DevicesTab extends HookConsumerWidget {
                     },
                   ),
                   const Divider(height: 1),
+                  ],
                   SwitchListTile(
                     title: const Text('فتح درج الكاشير (Cash Drawer)'),
                     subtitle: const Text('إرسال أمر الفتح عبر طابعة الوصلات (ESC/POS)'),
@@ -428,7 +438,7 @@ class DevicesTab extends HookConsumerWidget {
     required String title,
     required String subtitle,
     required String? printerName,
-    bool driverPaper = false,
+    required bool isReceipt,
     required Future<void> Function(String?) onSelect,
     required VoidCallback onAutoDetect,
   }) {
@@ -450,7 +460,7 @@ class DevicesTab extends HookConsumerWidget {
                     Text(subtitle, style: TextStyle(color: Colors.grey[600], fontSize: 12)),
                   ],
                 )),
-                if (printerName != null)
+                if (!usesWindowsPrinting && printerName != null)
                   TextButton.icon(
                     onPressed: onAutoDetect,
                     icon: const Icon(Icons.auto_fix_high, size: 16),
@@ -471,24 +481,24 @@ class DevicesTab extends HookConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text('الطابعة المختارة:', style: TextStyle(fontSize: 12, color: Colors.grey)),
-                      Text(printerName ?? 'لم يتم الاختيار بعد', 
+                      Text(printerName ?? (usesWindowsPrinting ? 'طابعة ويندوز الافتراضية' : 'لم يتم الاختيار بعد'),
                         style: TextStyle(
                           fontWeight: FontWeight.bold, 
-                          color: printerName == null ? Colors.red : Colors.green
+                          color: printerName == null ? null : Colors.green
                         )
                       ),
                     ],
                   ),
                 ),
-                if (printerName != null) ...[
-                  if (driverPaper)
+                if (usesWindowsPrinting || printerName != null) ...[
+                  if (usesWindowsPrinting && !isReceipt)
                     IconButton(
                       tooltip: 'اختبار ثلاثة ملصقات بمقاس ويندوز',
                       icon: const Icon(Icons.view_agenda_outlined),
                       onPressed: () => showPrintFailure(context,
                         ref.read(printingServiceProvider).printBlankLabelTest()),
                     )
-                  else if (!title.contains('الوصلات')) ...[
+                  else if (!isReceipt) ...[
                     HookBuilder(
                       builder: (context) {
                         final testHeightController = useTextEditingController(text: '30');
@@ -509,13 +519,13 @@ class DevicesTab extends HookConsumerWidget {
                               ),
                             ),
                             const SizedBox(width: 10),
-                            
+
                             // الزر الحالي الخاص بك بعد التعديل ليستدعي المعامل الجديد
                             ElevatedButton(
                               onPressed: () async {
                                 // استخراج القيمة أو اعتماد 30 كقيمة افتراضية عند الفشل
                                 final double targetHeight = double.tryParse(testHeightController.text) ?? 30.0;
-                                
+
                                 await showPrintFailure(context, ref.read(printingServiceProvider).printBlankLabelTest(heightMm: targetHeight));
                               },
                               child: const Text("اختبار الطباعة"),
@@ -529,21 +539,27 @@ class DevicesTab extends HookConsumerWidget {
                   IconButton(
                     icon: const Icon(Icons.print_outlined, color: Colors.blue),
                     tooltip: 'طباعة صفحة تجريبية',
-                    onPressed: () => showPrintFailure(context, ref.read(printingServiceProvider).printTestPage(isReceipt: title.contains('الوصلات'))),
+                    onPressed: () => showPrintFailure(context, ref.read(printingServiceProvider).printTestPage(isReceipt: isReceipt)),
                   ),
                   const SizedBox(width: 4),
                 ],
                 ElevatedButton.icon(
                   icon: const Icon(Icons.search, size: 18),
                   label: const Text('بحث'),
-                  onPressed: () => _pickPrinter(context, ref, onSelect, isReceipt: title.contains('الوصلات')),
+                  onPressed: () => _pickPrinter(context, ref, onSelect, isReceipt: isReceipt),
                 ),
                 if (printerName != null) ...[
                   const SizedBox(width: 8),
                   IconButton(
+                    tooltip: usesWindowsPrinting ? 'استخدام طابعة ويندوز الافتراضية' : 'إلغاء الاختيار',
                     icon: const Icon(Icons.clear, color: Colors.red),
                     onPressed: () async {
-                      await onSelect(null);
+                      try {
+                        await onSelect(null);
+                      } catch (_) {
+                        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تعذّر حفظ الطابعة.')));
+                      }
+                      if (!context.mounted) return;
                       ref.invalidate(printerSettingsProvider);
                     },
                   ),
@@ -576,7 +592,7 @@ class DevicesTab extends HookConsumerWidget {
     if (printerId == null) return;
 
     final idLower = printerId.toLowerCase();
-    
+
     if (isReceipt) {
       if (idLower.contains('58') || idLower.contains('zjiang') || idLower.contains('pos-58') || idLower.contains('bill')) {
         await _updateReceiptPreset(ref, ReceiptPreset.thermal58);
@@ -607,7 +623,7 @@ class DevicesTab extends HookConsumerWidget {
 
   Future<void> _pickPrinter(BuildContext context, WidgetRef ref, Future<void> Function(String?) onSelect, {required bool isReceipt}) async {
     final printers = await Printing.listPrinters();
-    
+
     if (!context.mounted) return;
 
     showDialog(
@@ -629,12 +645,18 @@ class DevicesTab extends HookConsumerWidget {
                     subtitle: Text(printer.url),
                     onTap: () async {
                       // Save the printer identifier
-                      await onSelect(printer.name);
+                      try {
+                          await onSelect(printer.name);
+                        } catch (_) {
+                          if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تعذّر حفظ الطابعة.')));
+                          return;
+                        }
+                        if (!context.mounted) return;
                       ref.invalidate(printerSettingsProvider);
-                      
+
                       // Auto detect type based on name if possible
                       if (context.mounted) {
-                        _autoDetectPreset(ref, printer.name, isReceipt: isReceipt);
+                        if (!usesWindowsPrinting) _autoDetectPreset(ref, printer.name, isReceipt: isReceipt);
                         Navigator.pop(context);
                       }
                     },

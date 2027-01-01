@@ -1,3 +1,4 @@
+import 'package:shared_models/shared_models.dart';
 import 'package:flutter/foundation.dart';
 import 'package:printing/src/interface.dart' show PrintingPlatform;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -20,10 +21,14 @@ class _Driver extends PrintingPlatform {
   late Uint8List bytes;
   late PdfPageFormat paper;
 
-  @override
-  Future<List<Printer>> listPrinters() async => [
+  List<Printer> printers = [
     const Printer(url: 'mock', name: 'Test'),
+    const Printer(url: 'desk', name: 'Office', isDefault: true),
   ];
+  String? queue;
+  int jobs = 0;
+  @override
+  Future<List<Printer>> listPrinters() async => printers;
 
   @override
   Future<bool> layoutPdf(
@@ -37,7 +42,9 @@ class _Driver extends PrintingPlatform {
     bool forceCustomPrintPaper,
     bool windowsModernDialog,
   ) async {
-    expect(printer?.url, 'mock');
+    expect(printer, isNotNull);
+    queue = printer?.url;
+    jobs++;
     driverPaper = usePrinterSettings;
     expect(dynamicLayout, usePrinterSettings);
     bytes = await onLayout(paper);
@@ -108,21 +115,119 @@ void main() {
         throwsA(isA<PrinterFailure>()),
       );
       expect(driver.bytes, isEmpty);
-      await repo.saveWindowsLabelPaper(false);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('windows_label_driver_paper', false);
+      await repo.saveLabelProtocol(LabelPrinterProtocol.tspl);
+      await repo.saveBluetoothLabelSettings(true, 'old');
+      driver.paper = PdfPageFormat(40 * mm, 20 * mm);
       await service.printBlankLabelTest(heightMm: 20);
-      expect(driver.driverPaper, isFalse);
+      expect(driver.driverPaper, isTrue);
+      expect(driver.queue, 'mock');
+      await repo.saveLabelField(LabelField.name, false);
+      await repo.saveLabelField(LabelField.price, true);
+      await repo.saveLabelField(LabelField.code, false);
+      final reopened = PrinterSettingsRepository();
+      final fields = await reopened.getSettings();
+      expect(
+        [fields.labelName, fields.labelPrice, fields.labelCode],
+        [false, true, false],
+      );
+      final fresh = PrintingService(reopened);
+      await fresh.printBarcodeLabel(
+        name: 'Hidden',
+        barcode: '6973560540016',
+        price: 1000,
+        currency: 'IQD',
+      );
       if (output.isNotEmpty)
-        await File('$output/manual.pdf').writeAsBytes(driver.bytes);
-      expect(
-        PrinterSettings(useBluetoothForLabels: true).canUseDriverPaper,
-        isFalse,
+        await File('$output/fields.pdf').writeAsBytes(driver.bytes);
+      await fresh.printAllBarcodeLabels(
+        items: [item('6973560540016')],
+        currency: 'IQD',
       );
-      expect(
-        PrinterSettings(
-          labelProtocol: LabelPrinterProtocol.tspl,
-        ).canUseDriverPaper,
-        isFalse,
+      if (output.isNotEmpty)
+        await File('$output/batch.pdf').writeAsBytes(driver.bytes);
+
+      await repo.saveBluetoothSettings(true, 'old');
+      final shop = TenantModel(
+        id: 'local',
+        name: 'متجر اختبار',
+        adminIds: [],
+        createdAt: DateTime(2026),
       );
+      final invoice = SalesInvoiceModel(
+        id: 's',
+        tenantId: 'local',
+        receiptNumber: '12345678',
+        items: List.generate(
+          36,
+          (i) => SalesItem(
+            productId: '$i',
+            productName: 'كتاب الحساب $i',
+            quantity: 1,
+            unitPrice: 10000,
+          ),
+        ),
+        totalAmount: 360000,
+        date: DateTime(2026),
+      );
+      driver.paper = PdfPageFormat(58 * mm, 100 * mm, marginAll: 3 * mm);
+      await fresh.printSalesInvoice(
+        invoice: invoice,
+        shopInfo: shop,
+        customerBalance: 360000,
+      );
+      expect(driver.queue, 'desk');
+      expect(driver.driverPaper, isTrue);
+      expect(
+        RegExp(
+          r'/Type\s*/Page\b',
+        ).allMatches(latin1.decode(driver.bytes)).length,
+        greaterThan(1),
+      );
+      if (output.isNotEmpty)
+        await File('$output/receipt.pdf').writeAsBytes(driver.bytes);
+      await repo.saveReceiptPrinter('Office');
+      driver.paper = PdfPageFormat.a4;
+      await fresh.printPurchaseInvoice(
+        PurchaseInvoiceModel(
+          id: 'p',
+          tenantId: 'local',
+          supplierId: 'Test',
+          items: [],
+          totalAmount: 0,
+          paidAmount: 0,
+          date: DateTime(2026),
+        ),
+      );
+      expect(driver.queue, 'desk');
+      if (output.isNotEmpty)
+        await File('$output/purchase.pdf').writeAsBytes(driver.bytes);
+      await repo.saveLabelPrinter(null);
+      driver.paper = PdfPageFormat(50 * mm, 25 * mm);
+      await service.printBlankLabelTest();
+      expect(driver.queue, 'desk');
+      driver.printers = [const Printer(url: 'new', isDefault: true)];
+      await service.printBlankLabelTest();
+      expect(driver.queue, 'new');
+      final count = driver.jobs;
+      await expectLater(
+        service.printTestPage(isReceipt: true),
+        throwsA(isA<PrinterFailure>()),
+      );
+      driver.printers = [const Printer(url: 'other')];
+      await expectLater(
+        service.printBlankLabelTest(),
+        throwsA(isA<PrinterFailure>()),
+      );
+      driver.printers = [
+        const Printer(url: 'other', isDefault: true, isAvailable: false),
+      ];
+      await expectLater(
+        service.printBlankLabelTest(),
+        throwsA(isA<PrinterFailure>()),
+      );
+      expect(driver.jobs, count);
     },
   );
 

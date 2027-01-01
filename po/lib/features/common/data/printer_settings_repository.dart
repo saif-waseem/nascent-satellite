@@ -30,6 +30,12 @@ enum LabelPrinterProtocol {
   pdf,
 }
 
+enum LabelField {
+  name('label_show_name'), price('label_show_price'), code('label_show_code');
+  const LabelField(this.key);
+  final String key;
+}
+
 class PrinterSettings {
   final String? receiptPrinterId;
   final String? labelPrinterId;
@@ -38,10 +44,9 @@ class PrinterSettings {
   final ReceiptPreset receiptPreset;
   final LabelPreset labelPreset;
   final LabelPrinterProtocol labelProtocol;
-  final bool useWindowsLabelPaper;
-
-  bool get canUseDriverPaper => !useBluetoothForLabels &&
-      labelProtocol != LabelPrinterProtocol.tspl;
+  final bool labelName;
+  final bool labelPrice;
+  final bool labelCode;
   
   // Custom Dimensions (in mm)
   final double customWidth;
@@ -64,7 +69,9 @@ class PrinterSettings {
     this.receiptPreset = ReceiptPreset.thermal80,
     this.labelPreset = LabelPreset.standard4030,
     this.labelProtocol = LabelPrinterProtocol.auto,
-    this.useWindowsLabelPaper = true,
+    this.labelName = true,
+    this.labelPrice = false,
+    this.labelCode = true,
     this.customWidth = 80,
     this.customHeight = 0, // 0 means continuous/auto
     this.customMargin = 2,
@@ -82,7 +89,7 @@ class PrinterSettings {
     ReceiptPreset? receiptPreset,
     LabelPreset? labelPreset,
     LabelPrinterProtocol? labelProtocol,
-    bool? useWindowsLabelPaper,
+
     double? customWidth,
     double? customHeight,
     double? customMargin,
@@ -99,7 +106,9 @@ class PrinterSettings {
       receiptPreset: receiptPreset ?? this.receiptPreset,
       labelPreset: labelPreset ?? this.labelPreset,
       labelProtocol: labelProtocol ?? this.labelProtocol,
-      useWindowsLabelPaper: useWindowsLabelPaper ?? this.useWindowsLabelPaper,
+      labelName: labelName,
+      labelPrice: labelPrice,
+      labelCode: labelCode,
       customWidth: customWidth ?? this.customWidth,
       customHeight: customHeight ?? this.customHeight,
       customMargin: customMargin ?? this.customMargin,
@@ -118,7 +127,7 @@ class PrinterSettingsRepository {
   static const String _paperTypeKey = 'paper_type';
   static const String _receiptPresetKey = 'receipt_preset';
   static const String _labelPresetKey = 'label_preset';
-  static const String _driverPaperKey = 'windows_label_driver_paper';
+
   static const String _labelProtocolKey = 'label_protocol';
   static const String _customWidthKey = 'custom_width';
   static const String _customHeightKey = 'custom_height';
@@ -160,7 +169,9 @@ class PrinterSettingsRepository {
       receiptPreset: receiptPreset,
       labelPreset: labelPreset,
       labelProtocol: labelProtocol,
-      useWindowsLabelPaper: prefs.getBool(_driverPaperKey) ?? true,
+      labelName: prefs.getBool(LabelField.name.key) ?? true,
+      labelPrice: prefs.getBool(LabelField.price.key) ?? false,
+      labelCode: prefs.getBool(LabelField.code.key) ?? true,
       customWidth: prefs.getDouble(_customWidthKey) ?? 40,
       customHeight: prefs.getDouble(_customHeightKey) ?? 30,
       customMargin: prefs.getDouble(_customMarginKey) ?? 2,
@@ -171,23 +182,17 @@ class PrinterSettingsRepository {
     );
   }
 
-  Future<void> saveReceiptPrinter(String? id) async {
+  Future<void> _savePrinter(String key, String? id) async {
     final prefs = await SharedPreferences.getInstance();
-    if (id == null) {
-      await prefs.remove(_receiptKey);
-    } else {
-      await prefs.setString(_receiptKey, id);
+    final saved = id == null ? await prefs.remove(key) : await prefs.setString(key, id);
+    if (!saved) {
+      await prefs.reload();
+      throw StateError('تعذّر حفظ الطابعة');
     }
   }
 
-  Future<void> saveLabelPrinter(String? id) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (id == null) {
-      await prefs.remove(_labelKey);
-    } else {
-      await prefs.setString(_labelKey, id);
-    }
-  }
+  Future<void> saveReceiptPrinter(String? id) => _savePrinter(_receiptKey, id);
+  Future<void> saveLabelPrinter(String? id) => _savePrinter(_labelKey, id);
 
   Future<void> saveReportPrinter(String? id) async {
     final prefs = await SharedPreferences.getInstance();
@@ -213,9 +218,12 @@ class PrinterSettingsRepository {
     await prefs.setString(_labelPresetKey, preset.name);
   }
 
-  Future<void> saveWindowsLabelPaper(bool enabled) async {
+  Future<void> saveLabelField(LabelField field, bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_driverPaperKey, enabled);
+    if (!await prefs.setBool(field.key, enabled)) {
+      await prefs.reload();
+      throw StateError('تعذّر حفظ محتوى الملصق');
+    }
   }
 
   Future<void> saveLabelProtocol(LabelPrinterProtocol protocol) async {

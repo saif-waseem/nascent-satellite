@@ -1,4 +1,4 @@
-import 'dart:typed_data' show BytesBuilder;
+import 'windows_print_job.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -62,26 +62,47 @@ class PrintingService {
     );
   }
 
-  Future<void> printSalesInvoice({
-    required SalesInvoiceModel invoice,
-    required TenantModel shopInfo,
-    bool useDirectPrint = false,
-    double? customerBalance,
-  }) async {
-    final settings = await _repo.getSettings();
-    final arabicFont = await _loadArabicFont();
-    final displayCurrency = (invoice.currency != null && invoice.currency!.trim().isNotEmpty)
-        ? invoice.currency!
-        : shopInfo.currencyUnit;
-    
+
+  Future<void> _receipt(PrinterSettings settings, pw.Font font, String name,
+      List<pw.Widget> Function(bool, PdfPageFormat) content,
+      {bool direct = false, int items = 0}) async {
+    if (usesWindowsPrinting) {
+      return printWindowsDocument(
+        printerName: settings.receiptPrinterId,
+        name: name,
+        render: (paper) async {
+          if (paper.availableWidth < 35 * PdfPageFormat.mm ||
+              paper.availableHeight < 45 * PdfPageFormat.mm) {
+            throw const PrinterFailure('مساحة الفاتورة صغيرة جداً. تحقق من اختيار طابعة الفواتير وورقها في ويندوز.');
+          }
+          final pdf = pw.Document();
+          pdf.addPage(pw.MultiPage(
+            pageFormat: paper,
+            theme: _createTheme(font),
+            textDirection: pw.TextDirection.rtl,
+            maxPages: items + 50,
+            // The library's maxPages assertion is disabled in release mode.
+            header: (context) {
+              if (context.pageNumber > items + 50) {
+                throw const PrinterFailure('تعذّر تقسيم الفاتورة على الورق المختار.');
+              }
+              return pw.SizedBox();
+            },
+            build: (_) => content(paper.availableWidth > 150 * PdfPageFormat.mm, paper),
+          ));
+          return pdf.save();
+        },
+      );
+    }
+
     PdfPageFormat pageFormat;
     bool isA4 = false;
-    
+
     if (settings.receiptPreset == ReceiptPreset.custom) {
       final w = settings.customWidth > 0 ? settings.customWidth : 80.0;
       final h = settings.customHeight > 0 ? settings.customHeight : 500.0; 
       final m = settings.customMargin;
-      
+
       pageFormat = PdfPageFormat(
         w * PdfPageFormat.mm,
         h * PdfPageFormat.mm,
@@ -104,25 +125,41 @@ class PrintingService {
       }
     }
 
+    final pdf = pw.Document();
+    pdf.addPage(pw.Page(
+      pageFormat: pageFormat, theme: _createTheme(font),
+      build: (_) => pw.Directionality(
+        textDirection: pw.TextDirection.rtl,
+        child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: content(isA4, pageFormat)),
+      ),
+    ));
+    await _printPdf(await pdf.save(), settings.receiptPrinterId,
+      format: pageFormat, useDirectPrint: direct || settings.receiptPrinterId != null,
+      selectedSettings: settings);
+  }
+
+  Future<void> printSalesInvoice({
+    required SalesInvoiceModel invoice,
+    required TenantModel shopInfo,
+    bool useDirectPrint = false,
+    double? customerBalance,
+  }) async {
+    final settings = await _repo.getSettings();
+    final arabicFont = await _loadArabicFont();
+    final displayCurrency = (invoice.currency != null && invoice.currency!.trim().isNotEmpty)
+        ? invoice.currency!
+        : shopInfo.currencyUnit;
+
     pw.ImageProvider? logoImage;
     if (shopInfo.logoUrl != null && shopInfo.logoUrl!.isNotEmpty) {
       try {
-        logoImage = await networkImage(shopInfo.logoUrl!);
+        logoImage = await networkImage(shopInfo.logoUrl!).timeout(const Duration(seconds: 3));
       } catch (_) {}
     }
 
-    final pdf = pw.Document();
-
-    pdf.addPage(
-      pw.Page(
-        pageFormat: pageFormat,
-        theme: _createTheme(arabicFont),
-        build: (pw.Context context) {
-          return pw.Directionality(
-            textDirection: pw.TextDirection.rtl,
-            child: pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
+    final number = invoice.receiptNumber.trim().isEmpty ? invoice.id : invoice.receiptNumber;
+    await _receipt(settings, arabicFont, 'فاتورة بيع', (isA4, paper) => [
                 pw.Center(
                   child: pw.Column(
                     children: [
@@ -149,37 +186,24 @@ class PrintingService {
                         ),
                         pw.SizedBox(height: 10),
                       ],
-                      pw.Row(
-                        mainAxisAlignment: pw.MainAxisAlignment.center,
-                        children: [
-                          pw.Column(
-                            children: [
-                              pw.SizedBox(height: isA4 ? 40 : 20),
-                              pw.Text('RECEIPT', style: pw.TextStyle(fontSize: isA4 ? 16 : 14, fontWeight: pw.FontWeight.bold)),
-                            ],
-                          ),
-                          pw.SizedBox(width: 20),
-                          pw.Column(
-                            children: [
-                              pw.BarcodeWidget(
-                                barcode: pw.Barcode.code128(),
-                                data: invoice.receiptNumber,
-                                width: isA4 ? 120 : 100,
-                                height: isA4 ? 30 : 25,
-                              ),
-                              pw.SizedBox(height: 4),
-                              pw.Text(invoice.receiptNumber, style: pw.TextStyle(fontSize: isA4 ? 10 : 8, fontWeight: pw.FontWeight.bold)),
-                            ],
-                          ),
-                        ],
-                      ),
+
+              if (number.isNotEmpty && pw.Barcode.code128().isValid(number))
+                pw.BarcodeWidget(
+                  barcode: pw.Barcode.code128(),
+                  data: number,
+                  drawText: false,
+                  width: isA4 ? 180 : paper.availableWidth * .88,
+                  height: isA4 ? 30 : 25,
+                ),
+              pw.SizedBox(height: 4),
+              pw.Text(number, style: pw.TextStyle(fontSize: isA4 ? 12 : 10)),
+
                     ],
                   ),
                 ),
                 pw.Divider(thickness: 1),
                 pw.SizedBox(height: 10),
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                pw.Wrap(alignment: pw.WrapAlignment.spaceBetween, spacing: 4,
                   children: [
                     pw.Text('التاريخ والوقت: ${invoice.date.toString().substring(0, 16)}', style: pw.TextStyle(fontSize: isA4 ? 11 : 9)),
                     if (invoice.customerName != null) pw.Text('الزبون: ${invoice.customerName}', style: pw.TextStyle(fontSize: isA4 ? 11 : 9)),
@@ -195,13 +219,13 @@ class PrintingService {
                     3: pw.FlexColumnWidth(2),
                   },
                   children: [
-                    pw.TableRow(
+                    pw.TableRow(repeat: true,
                       decoration: const pw.BoxDecoration(border: pw.TableBorder(bottom: pw.BorderSide(width: 1))),
                       children: [
                         pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.Text('المادة', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 12 : 10))),
-                        pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.Center(child: pw.Text('ق', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 12 : 10)))),
-                        pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.Align(alignment: pw.Alignment.centerLeft, child: pw.Text('السعر', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 12 : 10)))),
-                        pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.Align(alignment: pw.Alignment.centerLeft, child: pw.Text('المجموع', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 12 : 10)))),
+                        pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.SizedBox(height: isA4 ? 21 : 16, child: pw.FittedBox(fit: pw.BoxFit.scaleDown, child: pw.Text('عدد', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 12 : 10))))),
+                        pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.SizedBox(height: isA4 ? 21 : 16, child: pw.FittedBox(fit: pw.BoxFit.scaleDown, child: pw.Text('السعر', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 12 : 10))))),
+                        pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.SizedBox(height: isA4 ? 21 : 16, child: pw.FittedBox(fit: pw.BoxFit.scaleDown, child: pw.Text('المجموع', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 12 : 10))))),
                       ],
                     ),
                     ...invoice.items.map((item) {
@@ -221,17 +245,16 @@ class PrintingService {
                       return pw.TableRow(
                         children: [
                           pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.Text(itemName, style: pw.TextStyle(fontSize: isA4 ? 11 : 9))),
-                          pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.Center(child: pw.Text(item.quantity.toString(), style: pw.TextStyle(fontSize: isA4 ? 11 : 9)))),
-                          pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.Align(alignment: pw.Alignment.centerLeft, child: pw.Text(_formatPrice(item.unitPrice), style: pw.TextStyle(fontSize: isA4 ? 11 : 9)))),
-                          pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.Align(alignment: pw.Alignment.centerLeft, child: pw.Text(_formatPrice(item.totalPrice), style: pw.TextStyle(fontSize: isA4 ? 11 : 9)))),
+                          pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.SizedBox(height: isA4 ? 21 : 16, child: pw.FittedBox(fit: pw.BoxFit.scaleDown, child: pw.Text(item.quantity.toString(), style: pw.TextStyle(fontSize: isA4 ? 11 : 9))))),
+                          pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.SizedBox(height: isA4 ? 21 : 16, child: pw.FittedBox(fit: pw.BoxFit.scaleDown, child: pw.Text(_formatPrice(item.unitPrice), style: pw.TextStyle(fontSize: isA4 ? 11 : 9))))),
+                          pw.Padding(padding: const pw.EdgeInsets.all(2), child: pw.SizedBox(height: isA4 ? 21 : 16, child: pw.FittedBox(fit: pw.BoxFit.scaleDown, child: pw.Text(_formatPrice(item.totalPrice), style: pw.TextStyle(fontSize: isA4 ? 11 : 9))))),
                         ],
                       );
                     }),
                   ],
                 ),
                 pw.SizedBox(height: 8),
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                pw.Wrap(alignment: pw.WrapAlignment.spaceBetween, spacing: 4,
                   children: [
                     pw.Text('المجموع:', style: pw.TextStyle(fontSize: isA4 ? 12 : 10)),
                     pw.Text('${_formatPrice(invoice.totalAmount + invoice.discountAmount)} $displayCurrency', style: pw.TextStyle(fontSize: isA4 ? 12 : 10)),
@@ -240,8 +263,7 @@ class PrintingService {
                 if (invoice.discountAmount > 0)
                   pw.Padding(
                     padding: const pw.EdgeInsets.symmetric(vertical: 2),
-                    child: pw.Row(
-                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    child: pw.Wrap(alignment: pw.WrapAlignment.spaceBetween, spacing: 4,
                       children: [
                         pw.Text('الخصم:', style: pw.TextStyle(fontSize: isA4 ? 12 : 11, color: PdfColors.red)),
                         pw.Text('-${_formatPrice(invoice.discountAmount)} $displayCurrency', style: pw.TextStyle(fontSize: isA4 ? 12 : 11, color: PdfColors.red)),
@@ -249,8 +271,7 @@ class PrintingService {
                     ),
                   ),
                 pw.Divider(thickness: 1, color: PdfColors.grey300),
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                pw.Wrap(alignment: pw.WrapAlignment.spaceBetween, spacing: 4,
                   children: [
                     pw.Text('المجموع الكلي:', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 15 : 12)),
                     pw.Text('${_formatPrice(invoice.totalAmount)} $displayCurrency', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 15 : 12)),
@@ -259,22 +280,19 @@ class PrintingService {
                 if (customerBalance != null) ...[
                   pw.SizedBox(height: 10),
                   pw.Divider(thickness: 0.5, borderStyle: pw.BorderStyle.dashed),
-                  pw.Row(
-                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  pw.Wrap(alignment: pw.WrapAlignment.spaceBetween, spacing: 4,
                     children: [
                       pw.Text('الديون السابقة:', style: pw.TextStyle(fontSize: isA4 ? 11 : 9)),
                       pw.Text('${_formatPrice(customerBalance - (invoice.totalAmount - invoice.paidAmount))} $displayCurrency', style: pw.TextStyle(fontSize: isA4 ? 11 : 9)),
                     ],
                   ),
-                  pw.Row(
-                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  pw.Wrap(alignment: pw.WrapAlignment.spaceBetween, spacing: 4,
                     children: [
                       pw.Text('المتبقي من هذه الفاتورة:', style: pw.TextStyle(fontSize: isA4 ? 11 : 9)),
                       pw.Text('${_formatPrice(invoice.totalAmount - invoice.paidAmount)} $displayCurrency', style: pw.TextStyle(fontSize: isA4 ? 11 : 9)),
                     ],
                   ),
-                  pw.Row(
-                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  pw.Wrap(alignment: pw.WrapAlignment.spaceBetween, spacing: 4,
                     children: [
                       pw.Text('إجمالي الديون (Balance):', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 13 : 11)),
                       pw.Text('${_formatPrice(customerBalance)} $displayCurrency', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 13 : 11)),
@@ -284,15 +302,7 @@ class PrintingService {
                 pw.SizedBox(height: 20),
                 pw.Divider(),
                 pw.Center(child: pw.Text('شكراً لزيارتكم', style: pw.TextStyle(fontSize: isA4 ? 14 : 12, fontWeight: pw.FontWeight.bold))),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-
-    final bytes = await pdf.save();
-    await _printPdf(bytes, settings.receiptPrinterId, format: pageFormat, useDirectPrint: useDirectPrint || (settings.receiptPrinterId != null), isLabel: false, selectedSettings: settings);
+    ], direct: useDirectPrint, items: invoice.items.length);
   }
 
   Future<void> printBarcodeLabel({
@@ -302,9 +312,9 @@ class PrintingService {
     required String currency,
     String? category,
     int count = 1,
-    bool showName = true,
-    bool showPrice = false,
-    bool showBarcodeText = true,
+    bool? showName,
+    bool? showPrice,
+    bool? showBarcodeText,
   }) async {
     await printAllBarcodeLabels(
       items: [(name: name, barcode: barcode, price: price, count: count)],
@@ -318,13 +328,13 @@ class PrintingService {
   Future<void> printAllBarcodeLabels({
     required List<LabelItem> items,
     required String currency,
-    bool showName = true,
-    bool showPrice = false,
-    bool showBarcodeText = true,
+    bool? showName,
+    bool? showPrice,
+    bool? showBarcodeText,
   }) async {
     final settings = await _repo.getSettings();
-    await _printLabels(items, settings, currency: currency, showName: showName,
-        showPrice: showPrice, showCode: showBarcodeText);
+    await _printLabels(items, settings, currency: currency, showName: showName ?? settings.labelName,
+      showPrice: showPrice ?? settings.labelPrice, showCode: showBarcodeText ?? settings.labelCode);
   }
 
   Future<void> _printLabels(List<LabelItem> items, PrinterSettings settings, {
@@ -348,43 +358,10 @@ class PrintingService {
       return pdf.save();
     }
 
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows &&
-        settings.canUseDriverPaper && settings.useWindowsLabelPaper) {
-      // Build after the driver reports the actual stock and hard margins.
-      // Never append a line feed or a second paper gap between PDF pages.
-      PrinterFailure? problem;
-      Future<Uint8List> layout(PdfPageFormat paper) async {
-        try {
-          return await render(BarcodeLabel.fromPrinter(paper));
-        } catch (error) {
-          // Windows deletes the job without completing the Dart future when
-          // the callback throws. Empty bytes abort before any StartPage.
-          problem = error is PrinterFailure ? error :
-              const PrinterFailure('تعذّر تجهيز الملصق. تحقق من إعدادات الورق.');
-          return Uint8List(0);
-        }
-      }
 
-      try {
-        if (printer == null || printer.isEmpty) {
-          await Printing.layoutPdf(name: 'ملصقات الباركود', onLayout: layout,
-              usePrinterSettings: true, dynamicLayout: true);
-        } else {
-          final selected = (await Printing.listPrinters()).firstWhere(
-            (p) => p.name == printer || p.url == printer,
-            orElse: () => throw const PrinterFailure('طابعة الملصقات المحفوظة غير متاحة.'),
-          );
-          if (!await Printing.directPrintPdf(printer: selected, name: 'ملصقات الباركود',
-              onLayout: layout, usePrinterSettings: true, dynamicLayout: true)) {
-            throw const PrinterFailure('تعذّر إرسال الملصقات للطابعة المختارة.');
-          }
-        }
-      } catch (_) {
-        if (problem != null) throw problem!;
-        rethrow;
-      }
-      if (problem != null) throw problem!;
-      return;
+    if (usesWindowsPrinting) {
+      return printWindowsDocument(printerName: printer, name: 'ملصقات الباركود',
+        render: (paper) => render(BarcodeLabel.fromPrinter(paper)));
     }
 
     final label = BarcodeLabel(settings.customWidth, testHeight ?? settings.customHeight);
@@ -396,18 +373,7 @@ class PrintingService {
         await bluetoothPrinterProvider.send(settings.bluetoothLabelPrinterMac, commands);
         return;
       }
-      if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows || printer == null || printer.isEmpty) {
-        throw const PrinterFailure('اختر طابعة TSPL من إعدادات الأجهزة.');
-      }
-      final batch = BytesBuilder(copy: false);
-      await for (final page in commands) {
-        batch.add(page);
-      }
-      if (batch.isEmpty || !await WindowsPrinter.printRawData(
-          printerName: printer, data: batch.takeBytes(), useRawDatatype: true)) {
-        throw const PrinterFailure('تعذّر إرسال الملصقات للطابعة المختارة.');
-      }
-      return;
+      throw const PrinterFailure('اختر طابعة بلوتوث تدعم TSPL.');
     }
     await _printPdf(bytes, printer, format: label.format,
       useDirectPrint: true, isLabel: true, dynamicLayout: false,
@@ -415,73 +381,29 @@ class PrintingService {
   }
 
   Future<void> printBlankLabelTest({double? heightMm}) async {
+    final settings = await _repo.getSettings();
     await _printLabels([for (var i = 1; i <= 3; i++)
       (name: 'اختبار $i', barcode: '12345678', price: 0.0, count: 1)],
-      await _repo.getSettings(), testHeight: heightMm);
+      settings, testHeight: heightMm, showName: settings.labelName,
+      showPrice: settings.labelPrice, showCode: settings.labelCode);
   }
 
   Future<void> printPurchaseInvoice(PurchaseInvoiceModel invoice) async {
     final settings = await _repo.getSettings();
     final arabicFont = await _loadArabicFont();
-    
-    PdfPageFormat pageFormat;
-    bool isA4 = false;
-    
-    if (settings.receiptPreset == ReceiptPreset.custom) {
-      pageFormat = PdfPageFormat(
-        settings.customWidth * PdfPageFormat.mm,
-        settings.customHeight > 0 ? settings.customHeight * PdfPageFormat.mm : 500 * PdfPageFormat.mm,
-        marginAll: settings.customMargin * PdfPageFormat.mm,
-      );
-      isA4 = settings.customWidth > 150;
-    } else {
-      switch (settings.receiptPreset) {
-        case ReceiptPreset.a4:
-          pageFormat = PdfPageFormat.a4;
-          isA4 = true;
-          break;
-        case ReceiptPreset.thermal58:
-          pageFormat = PdfPageFormat.roll57;
-          break;
-        case ReceiptPreset.thermal80:
-        default:
-          pageFormat = PdfPageFormat.roll80;
-          break;
-      }
-    }
 
-    final pdf = pw.Document();
 
-    pdf.addPage(
-      pw.Page(
-        pageFormat: pageFormat,
-        theme: _createTheme(arabicFont),
-        build: (pw.Context context) {
-          return pw.Directionality(
-            textDirection: pw.TextDirection.rtl,
-            child: pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
+    await _receipt(settings, arabicFont, 'فاتورة شراء', (isA4, paper) => [
                 pw.Center(child: pw.Text('فاتورة شراء / PURCHASE INVOICE', style: pw.TextStyle(fontSize: isA4 ? 20 : 16, fontWeight: pw.FontWeight.bold))),
                 pw.Divider(),
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                  children: [
-                    pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
                         pw.Text('المورد: ${invoice.supplierName ?? invoice.supplierId}', style: pw.TextStyle(fontSize: isA4 ? 12 : 10)),
                         pw.Text('التاريخ: ${invoice.date.toString().substring(0, 16)}', style: pw.TextStyle(fontSize: isA4 ? 11 : 9)),
-                        pw.Text('رقم الفاتورة: ${invoice.id.substring(0, 8)}', style: pw.TextStyle(fontSize: isA4 ? 10 : 8)),
-                      ],
-                    ),
-                  ],
-                ),
+                        pw.Text('رقم الفاتورة: ${invoice.id}', style: pw.TextStyle(fontSize: isA4 ? 10 : 8)),
                 pw.Divider(),
                 pw.Table(
                   border: pw.TableBorder.all(width: 0.5, color: PdfColors.grey400),
                   children: [
-                    pw.TableRow(children: [
+                    pw.TableRow(repeat: true,children: [
                       pw.Text('المادة', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 11 : 9)),
                       pw.Text('الكمية', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 11 : 9)),
                       pw.Text('السعر', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 11 : 9)),
@@ -496,22 +418,13 @@ class PrintingService {
                   ],
                 ),
                 pw.Divider(),
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                pw.Wrap(alignment: pw.WrapAlignment.spaceBetween, spacing: 4,
                   children: [
                     pw.Text('الإجمالي النهائي:', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 14 : 12)),
                     pw.Text('${_formatPrice(invoice.totalAmount)}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: isA4 ? 14 : 12)),
                   ],
                 ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-
-    final Uint8List pdfBytes = await pdf.save();
-    await _printPdf(pdfBytes, settings.receiptPrinterId, format: pageFormat, useDirectPrint: settings.receiptPrinterId != null, isLabel: false, selectedSettings: settings);
+    ], items: invoice.items.length);
   }
 
   // Start rendering only after the selected Bluetooth socket is open.
@@ -589,7 +502,7 @@ class PrintingService {
 
   Future<void> openCashDrawer() async {
     final settings = await _repo.getSettings();
-    if (settings.useBluetooth) {
+    if (!usesWindowsPrinting && settings.useBluetooth) {
       await bluetoothPrinterProvider.send(settings.bluetoothPrinterMac, Stream.value([27, 112, 0, 25, 250]));
       return;
     }
@@ -619,31 +532,15 @@ class PrintingService {
   Future<void> printTestPage({required bool isReceipt}) async {
     final settings = await _repo.getSettings();
     final arabicFont = await _loadArabicFont();
-    final pdf = pw.Document();
 
     if (!isReceipt) {
-      await _printLabels([(name: 'اختبار الطباعة', barcode: '12345678', price: 0.0, count: 1)], settings);
-      return;
+      return printBarcodeLabel(name: 'اختبار الطباعة', barcode: '12345678', price: 1000, currency: '');
     }
-    final format = settings.receiptPreset == ReceiptPreset.custom
-        ? PdfPageFormat(settings.customWidth * PdfPageFormat.mm, (settings.customHeight > 0 ? settings.customHeight : 100) * PdfPageFormat.mm, marginAll: settings.customMargin * PdfPageFormat.mm)
-        : settings.receiptPreset == ReceiptPreset.thermal58 ? PdfPageFormat.roll57 : PdfPageFormat.roll80;
-
-    pdf.addPage(
-      pw.Page(
-        pageFormat: format,
-        theme: _createTheme(arabicFont),
-        build: (context) => pw.Directionality(
-          textDirection: pw.TextDirection.rtl,
-          child: pw.Center(
-            child: pw.Column(
-              mainAxisAlignment: pw.MainAxisAlignment.center,
-              children: [
+    await _receipt(settings, arabicFont, 'اختبار الطباعة', (isA4, format) => [
                 pw.Text('صفحة اختبار الطباعة', style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold)),
                 pw.SizedBox(height: 10),
                 pw.Text('العرض: ${format.width / PdfPageFormat.mm} mm'),
                 if (format.height.isFinite) pw.Text('الارتفاع: ${format.height / PdfPageFormat.mm} mm'),
-                pw.Text('الحاشية: ${settings.customMargin} mm'),
                 pw.SizedBox(height: 10),
                 pw.BarcodeWidget(
                   barcode: pw.Barcode.code128(),
@@ -652,16 +549,7 @@ class PrintingService {
                   height: 30,
                   textStyle: pw.TextStyle(font: arabicFont, fontSize: 10),
                 ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-
-    final bytes = await pdf.save();
-    final printerId = isReceipt ? settings.receiptPrinterId : settings.labelPrinterId;
-    await _printPdf(bytes, printerId, format: format, useDirectPrint: printerId != null && printerId.isNotEmpty, isLabel: !isReceipt, selectedSettings: settings);
+    ]);
   }
 
   Future<void> printShiftReport({
@@ -671,17 +559,8 @@ class PrintingService {
   }) async {
     final settings = await _repo.getSettings();
     final arabicFont = await _loadArabicFont();
-    final pdf = pw.Document();
     final diff = actualCash - expectedCash;
-
-    pdf.addPage(
-      pw.Page(
-        pageFormat: PdfPageFormat.roll80,
-        build: (context) => pw.Directionality(
-          textDirection: pw.TextDirection.rtl,
-          child: pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
+    await _receipt(settings, arabicFont, 'تقرير إغلاق الشفت', (isA4, format) => [
               pw.Center(child: pw.Text('تقرير إغلاق الشفت', style: pw.TextStyle(font: arabicFont, fontSize: 16, fontWeight: pw.FontWeight.bold))),
               pw.Divider(),
               pw.Text('الموظف: ${shift.staffName}', style: pw.TextStyle(font: arabicFont, fontSize: 12)),
@@ -695,14 +574,7 @@ class PrintingService {
               _row(arabicFont, 'الفارق:', '${diff.toStringAsFixed(0)}', isBold: true),
               pw.SizedBox(height: 10),
               pw.Center(child: pw.Text('--- نهاية التقرير ---', style: pw.TextStyle(font: arabicFont, fontSize: 10))),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    final bytes = await pdf.save();
-    await _printPdf(bytes, settings.receiptPrinterId, format: PdfPageFormat.roll80, useDirectPrint: true);
+    ], direct: true);
   }
 
   Future<void> printFinancialReport({
@@ -713,17 +585,8 @@ class PrintingService {
   }) async {
     final settings = await _repo.getSettings();
     final arabicFont = await _loadArabicFont();
-    final pdf = pw.Document();
     final fmt = DateFormat('dd/MM/yyyy');
-
-    pdf.addPage(
-      pw.Page(
-        pageFormat: PdfPageFormat.roll80,
-        build: (context) => pw.Directionality(
-          textDirection: pw.TextDirection.rtl,
-          child: pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
+    await _receipt(settings, arabicFont, 'تقرير مالي', (isA4, format) => [
               pw.Center(child: pw.Text('تقرير مالي ملخص', style: pw.TextStyle(font: arabicFont, fontSize: 16, fontWeight: pw.FontWeight.bold))),
               pw.Center(child: pw.Text('${fmt.format(start)} - ${fmt.format(end)}', style: pw.TextStyle(font: arabicFont, fontSize: 10))),
               if (staffName != null) pw.Center(child: pw.Text('الموظف: $staffName', style: pw.TextStyle(font: arabicFont, fontSize: 10))),
@@ -741,21 +604,13 @@ class PrintingService {
               ...report.salesByCategory.entries.take(5).map((e) => _row(arabicFont, '- ${e.key}:', '${e.value.toStringAsFixed(0)}')),
               pw.SizedBox(height: 10),
               pw.Center(child: pw.Text('--- نهاية التقرير ---', style: pw.TextStyle(font: arabicFont, fontSize: 8))),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    final bytes = await pdf.save();
-    await _printPdf(bytes, settings.receiptPrinterId, format: PdfPageFormat.roll80, useDirectPrint: true);
+    ], direct: true);
   }
 
   pw.Widget _row(pw.Font font, String label, String value, {bool isBold = false}) {
     return pw.Padding(
       padding: const pw.EdgeInsets.symmetric(vertical: 2),
-      child: pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+      child: pw.Wrap(alignment: pw.WrapAlignment.spaceBetween, spacing: 4,
         children: [
           pw.Text(label, style: pw.TextStyle(font: font, fontSize: 11, fontWeight: isBold ? pw.FontWeight.bold : null)),
           pw.Text(value, style: pw.TextStyle(font: font, fontSize: 11, fontWeight: isBold ? pw.FontWeight.bold : null)),

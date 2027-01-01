@@ -2,7 +2,6 @@ import '../../../staff/presentation/widgets/shift_requirement_tile.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
-import 'package:shared_models/shared_models.dart';
 import '../../data/app_settings_repository.dart';
 import '../../../products/presentation/providers/product_settings_provider.dart';
 import '../../../../core/providers/tenant_provider.dart';
@@ -19,22 +18,21 @@ class CustomizationTab extends HookConsumerWidget {
     // Using hooks for controllers to avoid re-initializing
     final headerController = useTextEditingController();
     final footerController = useTextEditingController();
-    final barcodeTemplate = useState('Standard');
+
 
     // Update controllers when data is loaded
     useEffect(() {
       settingsAsync.whenData((settings) {
         headerController.text = settings.receiptHeader;
         footerController.text = settings.receiptFooter;
-        barcodeTemplate.value = settings.barcodeTemplate;
+
       });
       return null;
     }, [settingsAsync.value]);
 
     Future<void> _saveSettings() async {
       final repo = ref.read(appSettingsRepositoryProvider);
-      final newSettings = AppSettings(
-        barcodeTemplate: barcodeTemplate.value,
+      final newSettings = settingsAsync.requireValue.copyWith(
         receiptHeader: headerController.text,
         receiptFooter: footerController.text,
         isCloudSyncEnabled: isCloudAllowed,
@@ -58,14 +56,7 @@ class CustomizationTab extends HookConsumerWidget {
               const SizedBox(height: 24),
 
 
-              _buildSectionTitle('تخصيص الباركود'),
-              _buildDropdownOption(
-                'قالب الباركود',
-                barcodeTemplate.value,
-                ['Standard', 'Compact', 'Large'],
-                (val) => barcodeTemplate.value = val!,
-              ),
-              const SizedBox(height: 24),
+
 
               _buildSectionTitle('تخصيص الوصل (Receipt)'),
               TextField(
@@ -93,7 +84,7 @@ class CustomizationTab extends HookConsumerWidget {
               const SizedBox(height: 32),
               _buildSectionTitle('معاينة القوالب (Live Preview)'),
               const SizedBox(height: 12),
-              _buildPreviewSection(headerController.text, footerController.text, barcodeTemplate.value),
+              _buildPreviewSection(headerController.text, footerController.text),
               const SizedBox(height: 32),
               ElevatedButton.icon(
                 onPressed: _saveSettings,
@@ -155,7 +146,7 @@ class CustomizationTab extends HookConsumerWidget {
     );
   }
 
-  Widget _buildPreviewSection(String header, String footer, String template) {
+  Widget _buildPreviewSection(String header, String footer) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -192,38 +183,7 @@ class CustomizationTab extends HookConsumerWidget {
             ],
           ),
         ),
-        const SizedBox(width: 16),
-        // Barcode Preview
-        Expanded(
-          child: Column(
-            children: [
-              const Text('معاينة الباركود', style: TextStyle(fontSize: 12, color: Colors.grey)),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  border: Border.all(color: Colors.grey[300]!),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Column(
-                  children: [
-                    const Text('اسم المنتج', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 4),
-                    Container(
-                      height: 30,
-                      width: 80,
-                      color: Colors.black87,
-                      child: const Center(child: Text('||||||||||', style: TextStyle(color: Colors.white, fontSize: 10))),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text('12,000 IQD', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+
       ],
     );
   }
@@ -235,17 +195,5 @@ class CustomizationTab extends HookConsumerWidget {
     );
   }
 
-  Widget _buildDropdownOption(String label, String value, List<String> options, ValueChanged<String?> onChanged) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(label),
-        DropdownButton<String>(
-          value: value,
-          items: options.map((o) => DropdownMenuItem(value: o, child: Text(o))).toList(),
-          onChanged: onChanged,
-        ),
-      ],
-    );
-  }
+
 }

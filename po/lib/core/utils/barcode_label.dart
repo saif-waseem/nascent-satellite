@@ -39,7 +39,7 @@ class BarcodeLabel {
         format.availableWidth <= 0 ||
         format.availableHeight <= 0) {
       throw const PrinterFailure(
-        'تعذّر تحديد مساحة الملصق. تحقق من خصائص الطابعة في ويندوز أو اختر المقاس اليدوي.',
+        'تعذّر تحديد مساحة الملصق. تحقق من خصائص الطابعة في ويندوز.',
       );
     }
   }

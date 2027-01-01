@@ -1,3 +1,4 @@
+import '../services/cashier_selection.dart';
 import 'package:gd_lan/device_seat.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -16,18 +17,18 @@ class TenantIdNotifier extends Notifier<String> {
   String build() {
     final prefs = ref.watch(sharedPreferencesProvider);
     final id = prefs.getString('tenant_id') ?? '';
-    return const ['local_default','demo','local_store'].contains(id) ? '' : id;
+    return CashierSelection.valid(id) ? id : '';
   }
 
   Future<void> setTenantId(String id) async {
     final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.setString('tenant_id', id);
+    await const CashierSelection().select(prefs, id);
     state = id;
   }
   
   Future<void> clearTenantId() async {
     final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.remove('tenant_id');
+    await const CashierSelection().clear(prefs);
     state = '';
   }
 }

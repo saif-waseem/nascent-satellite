@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:gd_lan/device_vault.dart';
 import '../../../core/providers/network_provider.dart';
 import 'package:gd_lan/local_books.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -64,7 +64,7 @@ class StaffRepository {
   final TenantModel? tenant;
   final StaffCall call;
   final bool online;
-  static const _vault = FlutterSecureStorage();
+  static const _vault = DeviceVault();
   static final _versions = <String, int>{};
 
   Future<String?> _snapshotKey(String shop, String table) async {

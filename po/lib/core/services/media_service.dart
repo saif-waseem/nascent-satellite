@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:gd_lan/device_vault.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
@@ -69,7 +69,7 @@ class MediaService {
     }
     if (await file.length() > _max)
       throw StateError('حجم الصورة يتجاوز 6 ميغابايت');
-    final device = await const FlutterSecureStorage().read(key: 'seat_key_pos');
+    final device = await const DeviceVault().read(key: 'seat_key_pos');
     if (device == null || device.isEmpty)
       throw StateError('اعتماد الجهاز غير متاح');
     final bytes = await file.readAsBytes();

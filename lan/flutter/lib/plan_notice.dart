@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'device_vault.dart';
 
 /// Render only after the new license and the local store provider agree.
 class PlanNotice extends StatefulWidget {
@@ -19,7 +19,7 @@ class PlanNotice extends StatefulWidget {
 }
 
 class _PlanNoticeState extends State<PlanNotice> {
-  static const vault = FlutterSecureStorage();
+  static const vault = DeviceVault();
   static final showing = <String>{};
   String? attempted;
   @override

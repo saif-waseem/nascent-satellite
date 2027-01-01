@@ -43,8 +43,17 @@ class _SeatGuardState extends State<SeatGuard> {
     try {
       license = await DeviceSeat.cached(widget.tenant, widget.module);
       if (!mounted) return;
-      setState(() => entry = license == null);
-      if (license != null) await validate();
+      if (license == null && widget.module == 'pos' &&
+          await DeviceSeat.transferLabel(widget.tenant, widget.module) != null) {
+        // The device still has its identity. Ask for its existing enrollment
+        // once before requiring a code. No code means no new seat can be taken.
+        if (!mounted) return;
+        await validate();
+        if (!mounted) return;
+      } else if (license != null) {
+        await validate();
+      }
+      if (mounted) setState(() => entry = license == null);
     } catch (e) {
       Health.record('license');
       if (mounted) setState(() => error = e.toString());

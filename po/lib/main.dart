@@ -1,3 +1,6 @@
+import 'package:gd_lan/device_vault.dart';
+import 'core/services/cashier_selection.dart';
+import 'package:shared_models/shared_models.dart' show TenantModel;
 import 'package:gd_health/gd_health.dart';
 import 'package:gd_health/firebase_startup.dart';
 import 'dart:async';
@@ -64,6 +67,13 @@ void startCashier({
     final prefs = await SharedPreferences.getInstance();
 
     if (migrate != null) await migrate(prefs);
+    try {
+      final shops = LocalDbService.getBox<TenantModel>('tenants');
+      await const CashierSelection().restore(prefs, (id) => shops.get(id));
+    } catch (_) {
+      // The normal tenant and seat guards still validate the saved selection.
+      Health.record('license');
+    }
     runApp(ProviderScope(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
@@ -120,6 +130,7 @@ class _MyAppState extends ConsumerState<MyApp> with WindowListener {
                 style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
                 onPressed: () async {
                   await windowManager.setPreventClose(false);
+                  await DeviceVault.drain();
                   await windowManager.destroy();
                 },
                 child: const Text('إغلاق نهائي'),
@@ -128,6 +139,7 @@ class _MyAppState extends ConsumerState<MyApp> with WindowListener {
           ),
         );
       } else {
+        await DeviceVault.drain();
         await windowManager.destroy();
       }
     }

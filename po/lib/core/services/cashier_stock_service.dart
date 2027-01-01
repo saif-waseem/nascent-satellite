@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:gd_lan/device_vault.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -17,7 +17,7 @@ class CashierStockService {
     'SUPABASE_ANON_KEY',
     defaultValue: 'sb_publishable_wVnAoc2K3TewY6Wpb0-D4Q_fX94VBMH',
   );
-  static const _vault = FlutterSecureStorage();
+  static const _vault = DeviceVault();
 
   String get url => _url;
   String get publishableKey => _publicKey;

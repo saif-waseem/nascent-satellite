@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:convert';
 import 'package:pos_app/features/staff/presentation/widgets/shift_requirement_tile.dart';
 import 'package:pos_app/features/staff/data/shift_repository.dart';
@@ -202,6 +203,11 @@ void main() {
     c.invalidate(salesSessionProvider);
     final draft = c.read(salesSessionProvider).activeInvoice;
     expect(draft.id, isNot(last));
+    FlutterSecureStorage.setMockInitialValues({
+      'seat_key_pos': 'fixture',
+      for (final id in ['a','b'])
+        'seat/pos/$id': '{"allowed":true,"tier":"D","expiry":"2099-01-01T00:00:00Z"}',
+    });
     await c.read(tenantIdProvider.notifier).setTenantId('b');
     expect(c.read(salesSessionProvider).activeInvoice.tenantId, 'b');
     await c.read(tenantIdProvider.notifier).setTenantId('a');

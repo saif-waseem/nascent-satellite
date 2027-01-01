@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'master_setup.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'device_vault.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
@@ -20,7 +20,7 @@ class LanSession {
   final Box<String> _box;
   final RecordMap profile;
   final HttpClient _http;
-  static const vault = FlutterSecureStorage();
+  static const vault = DeviceVault();
   static final _sessions=<String,Future<LanSession>>{};
   Future<void>? _refreshing;
   LanSession._(this.tenant,this.module,this.profile,this._box,this._http);

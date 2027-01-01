@@ -102,6 +102,25 @@ void main() {
         expect(await DeviceSeat.cached('store', 'pos'), seat);
       },
     );
+    test('D recovers an existing device without code and keeps its license during outages', () async {
+      final identity = 'a' * 64;
+      FlutterSecureStorage.setMockInitialValues({'seat_key_pos': identity});
+      final d = {...seat, 'tier': 'D'};
+      replies.addAll([(200, d), (503, {}), (503, {}), (500, {'reason':'activation'}), (403, {'reason':'revoked'})]);
+      await DeviceSeat.check('shop', 'pos');
+      await expectLater(DeviceSeat.check('shop', 'pos'), throwsA(isA<TemporaryLicenseFailure>()));
+      expect(await DeviceSeat.cached('shop', 'pos'), d);
+      await expectLater(DeviceSeat.check('shop', 'pos'), throwsStateError);
+      expect(await DeviceSeat.cached('shop', 'pos'), d);
+      await expectLater(DeviceSeat.check('shop', 'pos'), throwsA(isA<SeatDenied>()));
+      expect(await DeviceSeat.cached('shop', 'pos'), isNull);
+      expect(requests, hasLength(5));
+      for (final request in requests) {
+        expect(request['device'], identity);
+        expect(request['code'], '');
+        expect(request['tenant'], 'shop');
+      }
+    });
     tearDown(() async {
       await server.close(force: true);
     });

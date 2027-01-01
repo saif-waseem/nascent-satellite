@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'device_vault.dart';
 
 class TemporaryLicenseFailure implements Exception {
   final int status;
@@ -26,7 +26,7 @@ class SeatDenied implements Exception {
 }
 
 class DeviceSeat {
-  static const _vault = FlutterSecureStorage();
+  static const _vault = DeviceVault();
   static String get realtimeEndpoint {
     final uri=Uri.parse(_service);
     return uri.replace(scheme:uri.scheme=='https'?'wss':'ws',path:'/realtime/v1').toString();
@@ -46,9 +46,8 @@ class DeviceSeat {
     final pending = _keys.putIfAbsent(module, () => _device(module));
     try {
       return await pending;
-    } catch (_) {
+    } finally {
       if (identical(_keys[module], pending)) _keys.remove(module);
-      rethrow;
     }
   }
 
@@ -137,6 +136,11 @@ class DeviceSeat {
               )
               as Map<String, dynamic>;
       if (reply.statusCode != 200) {
+        // The seat endpoint only returns enrollment decisions on 200/403.
+        // Proxy and maintenance responses cannot revoke a local seat.
+        if (data['action'] == 'seat' && reply.statusCode != 403) {
+          throw StateError('تعذّر الاتصال بخدمة اعتماد الأجهزة (${reply.statusCode})');
+        }
         switch (result['reason']) {
           case 'pending_transfer':
             throw StateError('هناك نقل باقة قيد التنفيذ. أكمل النقل أو ألغِه قبل تعديل الباقة أو عدد الأجهزة.');
@@ -280,15 +284,30 @@ class DeviceSeat {
 
   static Future<void> check(String tenant, String module) async {
     try {
-      await reserve(tenant, module, '');
+      // Checking an existing enrollment must never mint a replacement identity.
+      final key = await _vault.read(key: 'seat_key_$module');
+      if (key == null || key.isEmpty) {
+        throw StateError('تعذّر قراءة هوية الجهاز المحفوظة.');
+      }
+      await _requestSeat(tenant, module, '', key);
     } on SeatDenied {
-      await _vault.delete(key: 'seat/$module/$tenant');
+      try {
+        await _vault.delete(key: 'seat/$module/$tenant');
+      } catch (_) {
+        // A vault fault must not mask the server denial in this session.
+      }
       rethrow;
     }
   }
 
   static Future<void> reserve(String tenant, String module, String code) async {
     final device = await _deviceKey(module);
+    await _requestSeat(tenant, module, code, device);
+  }
+
+  static Future<void> _requestSeat(
+    String tenant, String module, String code, String device,
+  ) async {
     final decision = await _call({
       'action': 'seat',
       'tenant': tenant,
